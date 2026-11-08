@@ -27,6 +27,12 @@ pub trait Engine: Send + Sync {
     fn is_request_valid(&self, _req: &SynthRequest) -> bool {
         true
     }
+    /// 話者とスタイルがエンジンにあるか検査する(`activate` の後に呼ぶ)。
+    /// 台詞行の臨時パラメータ `style=` 用で、話者に含まれないスタイルは Err にする。
+    /// スタイルを持たないエンジンは既定のまま(常に Ok)。
+    async fn check_style(&self, _req: &SynthRequest) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// activate() でプロセスを起動した場合、それを停止する。既定では何もしない。
     fn terminate(&self) {}
 }
@@ -71,6 +77,15 @@ impl EngineManager {
             .get(engine)
             .ok_or_else(|| anyhow::anyhow!("engine '{engine}' not registered"))?;
         e.synthesize(text, req, out).await
+    }
+
+    /// 話者とスタイルの検査(`Engine::check_style`)。未登録のエンジンは Err。
+    pub async fn check_style(&self, engine: &str, req: &SynthRequest) -> anyhow::Result<()> {
+        let e = self
+            .engines
+            .get(engine)
+            .ok_or_else(|| anyhow::anyhow!("engine '{engine}' not registered"))?;
+        e.check_style(req).await
     }
 
     /// 登録済みの全エンジンを停止する（activate() でプロセスを起動した場合のみ実際に停止する）。

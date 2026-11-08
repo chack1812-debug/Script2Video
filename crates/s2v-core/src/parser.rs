@@ -393,6 +393,7 @@ impl ScriptParser {
                 style,
                 language,
                 params: synth_params,
+                style_override: false,
             }
         });
         unknown.sort();
@@ -658,10 +659,26 @@ impl ScriptParser {
             return None;
         }
 
-        let (offset_params, overlap_ms, at, voice_rec) =
+        let (offset_params, overlap_ms, at, voice_rec, style) =
             self.parse_speech_params(params_str, line_no);
         // 台詞を読んだ時点の役の synth を複製する(@cast の再定義は以後の台詞にだけ効く)
-        let synth = self.casts.get(role).and_then(|c| c.synth.clone());
+        let mut synth = self.casts.get(role).and_then(|c| c.synth.clone());
+        if let Some(style) = style {
+            // 臨時スタイル。その台詞だけ @cast のスタイルを置き換える。
+            // 話者に含まれるスタイルかどうかは、エンジンの話者一覧が要るので build の合成時に検査する
+            match synth.as_mut() {
+                Some(s) => {
+                    s.style = style;
+                    s.style_override = true;
+                }
+                None => self.error(
+                    line_no,
+                    format!(
+                        "役「{role}」は合成役ではないため、臨時パラメータ style= は使えません: {style}"
+                    ),
+                ),
+            }
+        }
         let raw_text = raw_text.trim();
         let (text, synth_text) = if synth.is_some() {
             let (display, reading) = split_reading(raw_text);
@@ -813,14 +830,21 @@ impl ScriptParser {
         }))
     }
 
-    /// 台詞行の臨時パラメータ。戻り値: (±差分, overlap, at)
+    /// 台詞行の臨時パラメータ。戻り値: (±差分, overlap, at, voice=rec, style)
     fn parse_speech_params(
         &mut self,
         s: &str,
         line_no: usize,
-    ) -> (HashMap<String, f64>, Option<f64>, Option<LineRef>, bool) {
+    ) -> (
+        HashMap<String, f64>,
+        Option<f64>,
+        Option<LineRef>,
+        bool,
+        Option<String>,
+    ) {
         let mut offsets = HashMap::new();
         let mut voice_rec = false;
+        let mut style: Option<String> = None;
         let mut overlap = None;
         let mut at = None;
         for part in s.split(',') {
@@ -860,6 +884,16 @@ impl ScriptParser {
                         });
                     }
                 }
+                "style" => {
+                    if v.is_empty() {
+                        self.error(
+                            line_no,
+                            "style= の値が空です（話者のスタイル名を指定してください）",
+                        );
+                    } else {
+                        style = Some(v.to_string());
+                    }
+                }
                 "overlap" => match v.parse::<f64>() {
                     Ok(ms) if ms.is_finite() && ms >= 0.0 => overlap = Some(ms),
                     _ => self.warnings.push(ParseWarning {
@@ -879,7 +913,7 @@ impl ScriptParser {
                 }),
             }
         }
-        (offsets, overlap, at, voice_rec)
+        (offsets, overlap, at, voice_rec, style)
     }
 }
 
@@ -2372,8 +2406,78 @@ A:こんにちは
                 style: "あまあま".into(),
                 language: "ja".into(),
                 params: BTreeMap::new(),
+                style_override: false,
             })
         );
+    }
+
+    #[test]
+    fn speech_style_param_overrides_synth_style_for_that_line_only() {
+        let mut p = ScriptParser::new();
+        let scenes = p
+            .parse_str(
+                "@scene s
+@cast
+A:voicevox:ずんだもん:ノーマル
+
+@script
+A(style=あまあま,pan=10):一
+A:二
+",
+            )
+            .unwrap();
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        let ScriptItem::Speech {
+            synth: Some(s1),
+            offset_params,
+            ..
+        } = first_speech(&scenes, 0)
+        else {
+            panic!()
+        };
+        assert_eq!((s1.style.as_str(), s1.style_override), ("あまあま", true));
+        assert_eq!(offset_params["pan"], 10.0);
+        let ScriptItem::Speech {
+            synth: Some(s2), ..
+        } = first_speech(&scenes, 1)
+        else {
+            panic!()
+        };
+        assert_eq!((s2.style.as_str(), s2.style_override), ("ノーマル", false));
+    }
+
+    #[test]
+    fn speech_style_param_on_recorded_role_is_error() {
+        let mut p = ScriptParser::new();
+        let _ = p.parse_str(
+            "@scene s
+@cast
+A:田中
+
+@script
+A(style=あまあま):一
+",
+        );
+        assert!(
+            p.errors().iter().any(|e| e.message.contains("style=")),
+            "{:?}",
+            p.errors()
+        );
+    }
+
+    #[test]
+    fn speech_style_param_empty_is_error() {
+        let mut p = ScriptParser::new();
+        let _ = p.parse_str(
+            "@scene s
+@cast
+A:voicevox:ずんだもん
+
+@script
+A(style=):一
+",
+        );
+        assert!(!p.errors().is_empty());
     }
 
     #[test]

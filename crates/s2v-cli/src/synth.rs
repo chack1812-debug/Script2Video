@@ -27,6 +27,8 @@ pub struct SynthJob {
     pub req: SynthRequest,
     /// 記録する設定のハッシュ(`params_hash`)。
     pub params_hash: String,
+    /// 台詞行の `style=` で上書きしたスタイルか。true なら合成の前に、話者に含まれるか検査する。
+    pub style_override: bool,
     /// 合成の直前に退避する既存ファイル(`out` と、同じ台詞の別の綴りのファイル)。退避先は `SynthPlan::backups`。
     pub replaces: Vec<PathBuf>,
 }
@@ -280,6 +282,7 @@ pub fn plan(
             text: send_text,
             engine: spec.engine.clone(),
             params_hash: params_hash(spec),
+            style_override: spec.style_override,
             req: SynthRequest {
                 speaker_name: spec.speaker_name.clone(),
                 style: spec.style.clone(),
@@ -398,7 +401,27 @@ pub fn run(
         .iter()
         .map(|(from, to)| (from.as_path(), to.as_path()))
         .collect();
+    // 台詞行の style= は、話者に含まれるスタイルだけを認める。合成を始める前にまとめて検査する
+    let mut bad_style: HashSet<LineId> = HashSet::new();
+    for job in plan
+        .jobs
+        .iter()
+        .filter(|j| j.style_override && !down.contains(j.engine.as_str()))
+    {
+        if let Err(e) = rt.block_on(manager.check_style(&job.engine, &job.req)) {
+            log.error(format!(
+                "{}: style={} を使えません: {e:#}",
+                job.id.display(),
+                job.req.style
+            ));
+            bad_style.insert(job.id);
+        }
+    }
+    outcome.failed.extend(bad_style.iter().copied());
     for job in &plan.jobs {
+        if bad_style.contains(&job.id) {
+            continue;
+        }
         if down.contains(job.engine.as_str()) {
             log.error(format!(
                 "{}: エンジン {} を使えないため合成できません",
@@ -556,6 +579,7 @@ mod tests {
             style: "ノーマル".into(),
             language: "ja".into(),
             params: BTreeMap::from([("speed".to_string(), json!(1.0))]),
+            style_override: false,
         }
     }
 
@@ -1008,6 +1032,7 @@ pub(crate) mod run_tests {
                 style: "ノーマル".into(),
                 language: "ja".into(),
                 params: BTreeMap::new(),
+                style_override: false,
             }),
             voice_rec: false,
             synth_text: None,
@@ -1056,6 +1081,40 @@ pub(crate) mod run_tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    fn speech_with_style(id: LineId, style: &str) -> ScriptItem {
+        let mut item = speech(id, "voicevox");
+        if let ScriptItem::Speech { synth: Some(s), .. } = &mut item {
+            s.style = style.into();
+            s.style_override = true;
+        }
+        item
+    }
+
+    #[test]
+    fn style_override_in_speaker_is_synthesized() {
+        let fake = FakeVoicevox::ok();
+        let d = TempDir::new().unwrap();
+        let m = manager(&[("voicevox", fake.uri())]);
+        let o = run_once(&[(L3, speech_with_style(L3, "ノーマル"))], d.path(), &m);
+        assert!(o.failed.is_empty(), "{:?}", o.failed);
+        assert_eq!(o.synthesized, 1);
+    }
+
+    #[test]
+    fn style_override_not_in_speaker_fails_without_synthesis() {
+        let fake = FakeVoicevox::ok();
+        let d = TempDir::new().unwrap();
+        let m = manager(&[("voicevox", fake.uri())]);
+        let items = [
+            (L1, speech_with_style(L1, "あまあま")),
+            (L3, speech(L3, "voicevox")),
+        ];
+        let o = run_once(&items, d.path(), &m);
+        assert_eq!(o.failed, HashSet::from([L1]));
+        assert_eq!(o.synthesized, 1, "ほかの台詞は合成する");
+        assert!(!d.path().join("S01_L001.wav").exists());
     }
 
     #[test]

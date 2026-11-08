@@ -151,6 +151,29 @@ impl HttpEngine {
         )
     }
 
+    /// 話者に含まれるスタイルだけを認める(`resolve_style_id` と違い、先頭へのフォールバックはしない)。
+    async fn check_style_inner(&self, req: &SynthRequest) -> anyhow::Result<()> {
+        let cache = self.cache.read().await;
+        let styles = cache.get(&req.speaker_name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{}: 話者 '{}' がエンジンに見つかりません",
+                self.name,
+                req.speaker_name
+            )
+        })?;
+        if styles.contains_key(&req.style) {
+            return Ok(());
+        }
+        let mut names: Vec<&str> = styles.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        anyhow::bail!(
+            "話者 '{}' にスタイル '{}' はありません（使えるスタイル: {}）",
+            req.speaker_name,
+            req.style,
+            names.join("、")
+        )
+    }
+
     async fn activate_inner(&self) -> anyhow::Result<()> {
         ensure_running(
             &self.name,
@@ -173,6 +196,10 @@ impl Engine for HttpEngine {
         let result = self.activate_inner().await;
         *self.activate_error.lock().unwrap() = result.as_ref().err().map(|e| format!("{e:#}"));
         result
+    }
+
+    async fn check_style(&self, req: &SynthRequest) -> anyhow::Result<()> {
+        self.check_style_inner(req).await
     }
 
     fn terminate(&self) {

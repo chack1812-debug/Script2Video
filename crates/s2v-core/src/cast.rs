@@ -15,6 +15,10 @@ pub struct SynthSpec {
     pub language: String,
     /// エンジン固有パラメータ。BTreeMap は記録のハッシュを安定させるため。
     pub params: BTreeMap<String, Value>,
+    /// 台詞行の臨時パラメータ `style=` で上書きしたスタイルか。
+    /// true のときは、話者に含まれないスタイルを build がエラーにする(@cast のスタイルは従来どおり先頭へフォールバック)。
+    #[serde(default)]
+    pub style_override: bool,
 }
 
 /// 役(`@cast` の1行)。
