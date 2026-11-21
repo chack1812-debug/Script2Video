@@ -4,6 +4,7 @@
 use crate::ids::{format_cut_id, format_note_id, format_scene_id};
 use crate::placement::{PlacedScene, PlacedVisual};
 use crate::time::floor_ms;
+use crate::transition::TransitionSpec;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutSpan {
@@ -11,6 +12,8 @@ pub struct CutSpan {
     pub start_ms: i64,
     pub end_ms: i64,
     pub visual: Option<PlacedVisual>,
+    /// このカットの頭への切替(`PlacedCut` から引き継ぐ)
+    pub transition: Option<TransitionSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +64,7 @@ pub fn layout_visuals(scenes: &[PlacedScene], duration_ms: i64) -> (Vec<SceneSpa
                 start_ms: start,
                 end_ms: end,
                 visual: c.visual.clone(),
+                transition: c.transition.clone(),
             });
         }
         let note_starts: Vec<i64> = s.notes.iter().map(|n| clamp(n.at)).collect();
@@ -105,12 +109,14 @@ mod tests {
             number: 1,
             at: None,
             visual: None,
+            transition: None,
         }];
         for (k, &a) in cuts_at.iter().enumerate() {
             cuts.push(PlacedCut {
                 number: k as u32 + 2,
                 at: Some(s48(a)),
                 visual: None,
+                transition: None,
             });
         }
         PlacedScene {
@@ -171,6 +177,18 @@ mod tests {
             ]
         );
         assert_eq!(spans(&v[1]).0, vec![("S02-C01".into(), 6000, 9000)]);
+    }
+
+    #[test]
+    fn cut_span_carries_the_placed_transition() {
+        let mut s = scene(1, 0, &[1000], &[]);
+        s.cuts[1].transition = Some(crate::transition::TransitionSpec::Cut);
+        let (v, _) = layout_visuals(&[s], 3000);
+        assert_eq!(v[0].cuts[0].transition, None);
+        assert_eq!(
+            v[0].cuts[1].transition,
+            Some(crate::transition::TransitionSpec::Cut)
+        );
     }
 
     #[test]

@@ -487,11 +487,39 @@ impl ScriptParser {
                 return None;
             }
         };
+        let mut transition = None;
         if !arg.is_empty() {
-            self.error(line_no, format!("#cut の後ろには何も書けません: {arg}"));
-            return None;
+            match crate::transition::split_clause(arg) {
+                ("", Some(_))
+                    if arg
+                        .split_whitespace()
+                        .next_back()
+                        .is_some_and(|w| w.starts_with("style=")) =>
+                {
+                    self.error(line_no, format!("#cut の後ろには何も書けません: {arg}"));
+                    return None;
+                }
+                ("", Some(clause)) => match crate::transition::parse_clause(clause) {
+                    Ok(spec) => transition = Some(spec),
+                    Err(m) => {
+                        self.error(
+                            line_no,
+                            format!("#cut の transition= が正しくありません: {m}"),
+                        );
+                        return None;
+                    }
+                },
+                _ => {
+                    self.error(line_no, format!("#cut の後ろには何も書けません: {arg}"));
+                    return None;
+                }
+            }
         }
-        Some(ScriptItem::Command(ScriptCommand::Cut { id, line_no }))
+        Some(ScriptItem::Command(ScriptCommand::Cut {
+            id,
+            transition,
+            line_no,
+        }))
     }
 
     fn parse_note(&mut self, after: &str, arg: &str, line_no: usize) -> Option<ScriptItem> {
@@ -745,6 +773,27 @@ impl ScriptParser {
             }
             None => (arg, None),
         };
+        // 名称の後ろの `transition=効果 …` を切り出す(解析に失敗しても名称にはしない)
+        let (arg, clause) = crate::transition::split_clause(arg);
+        if clause.is_some() {
+            if let Some(w) = arg.split_whitespace().find(|w| w.starts_with("style=")) {
+                self.error(
+                    line_no,
+                    format!("#paragraph は「名称、transition=、style=」の順に書いてください: {w}"),
+                );
+            }
+        }
+        let transition = match clause.map(crate::transition::parse_clause) {
+            Some(Ok(spec)) => Some(spec),
+            Some(Err(m)) => {
+                self.error(
+                    line_no,
+                    format!("#paragraph の transition= が正しくありません: {m}"),
+                );
+                None
+            }
+            None => None,
+        };
         let name = match (!arg.is_empty()).then(|| arg.to_string()) {
             Some(n) if n.contains(']') => {
                 self.warnings.push(ParseWarning {
@@ -770,6 +819,7 @@ impl ScriptParser {
             id,
             name,
             style,
+            transition,
             line_no,
         }))
     }
@@ -2118,6 +2168,7 @@ A:田中,room_size=0.4,reverb_wet=0.2,speedScale=1.2,style=x
             c[0],
             ScriptCommand::Cut {
                 id: None,
+                transition: None,
                 line_no: 8
             }
         ));
@@ -2138,6 +2189,145 @@ A:田中,room_size=0.4,reverb_wet=0.2,speedScale=1.2,style=x
             assert!(commands(&scenes).is_empty(), "{bad}");
             assert_eq!(p.errors().len(), 1, "{bad}: {:?}", p.errors());
         }
+    }
+
+    fn eff(effect: &str, ms: i64) -> Option<crate::transition::TransitionSpec> {
+        Some(crate::transition::TransitionSpec::Effect(
+            crate::transition::Transition {
+                effect: effect.to_string(),
+                size: None,
+                color: None,
+                duration_ms: ms,
+            },
+        ))
+    }
+
+    #[test]
+    fn cut_の切替を読む() {
+        let (scenes, p) =
+            parse_script("#cut transition=fade 500\n#cut[C03] transition=cut\n#cut\n");
+        let c = commands(&scenes);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        match &c[0] {
+            ScriptCommand::Cut {
+                id: None,
+                transition,
+                ..
+            } => assert_eq!(*transition, eff("fade", 500)),
+            o => panic!("{o:?}"),
+        }
+        match &c[1] {
+            ScriptCommand::Cut {
+                id: Some(3),
+                transition,
+                ..
+            } => {
+                assert_eq!(*transition, Some(crate::transition::TransitionSpec::Cut))
+            }
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(
+            c[2],
+            ScriptCommand::Cut {
+                transition: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cut_の切替の誤りはエラー() {
+        for bad in [
+            "#cut transition=foo 500\n",
+            "#cut transition=fade\n",
+            "#cut transition=\n",
+            "#cut 名前 transition=fade 500\n",
+            "#cut[C02] 名前\n",
+        ] {
+            let (scenes, p) = parse_script(bad);
+            assert!(commands(&scenes).is_empty(), "{bad}");
+            assert_eq!(p.errors().len(), 1, "{bad}: {:?}", p.errors());
+        }
+        let (_, p) = parse_script("#cut transition=foo 500\n");
+        assert!(p.errors()[0].message.contains("foo"), "{:?}", p.errors());
+    }
+
+    #[test]
+    fn paragraph_の切替を読む() {
+        let (scenes, p) = parse_script(
+            "#paragraph[S02] 港の朝 transition=fade 800 style=subtitle\n#paragraph style=bubble\n#paragraph transition=cut\n",
+        );
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        let c = commands(&scenes);
+        match &c[0] {
+            ScriptCommand::Paragraph {
+                id,
+                name,
+                style,
+                transition,
+                ..
+            } => {
+                assert_eq!(*id, Some(2));
+                assert_eq!(name.as_deref(), Some("港の朝"));
+                assert_eq!(*style, Some(RenderStyle::Subtitle));
+                assert_eq!(*transition, eff("fade", 800));
+            }
+            o => panic!("{o:?}"),
+        }
+        match &c[1] {
+            ScriptCommand::Paragraph {
+                name,
+                style,
+                transition,
+                ..
+            } => {
+                assert_eq!(*name, None);
+                assert_eq!(*style, Some(RenderStyle::Bubble));
+                assert_eq!(*transition, None);
+            }
+            o => panic!("{o:?}"),
+        }
+        match &c[2] {
+            ScriptCommand::Paragraph {
+                name, transition, ..
+            } => {
+                assert_eq!(*name, None);
+                assert_eq!(*transition, Some(crate::transition::TransitionSpec::Cut));
+            }
+            o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn cut_に_style_は付けられない() {
+        let (scenes, p) = parse_script("#cut transition=fade 500 style=subtitle\n");
+        assert!(commands(&scenes).is_empty());
+        assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
+        assert!(
+            p.errors()[0].message.contains("style=subtitle"),
+            "{:?}",
+            p.errors()
+        );
+    }
+
+    #[test]
+    fn paragraph_で_style_を切替の前に書くとエラー() {
+        let (_, p) = parse_script("#paragraph style=subtitle transition=fade 500\n");
+        assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
+        assert!(
+            p.errors()[0].message.contains("style=subtitle"),
+            "{:?}",
+            p.errors()
+        );
+    }
+
+    #[test]
+    fn paragraph_の切替の誤りは名称にせずエラー() {
+        let (_, p) = parse_script("#paragraph 朝 transition=zzz 5\n");
+        assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
+        assert!(p.errors()[0].message.contains("zzz"), "{:?}", p.errors());
+        let (_, p) = parse_script("#paragraph 朝 transition=fade\n");
+        assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
     }
 
     #[test]

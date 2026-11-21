@@ -614,6 +614,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: 5000,
                     visual: None,
+                    transition: None,
                 }],
                 notes: vec![NoteEntry {
                     id: "S01-N01".into(),

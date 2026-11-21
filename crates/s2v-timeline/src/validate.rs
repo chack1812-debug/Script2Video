@@ -108,6 +108,32 @@ pub(crate) fn check(t: &Timeline) -> Vec<String> {
             if !in_range(c.start_ms, c.end_ms) {
                 e.push(format!("{}: 時刻が範囲外です", c.id));
             }
+            // 効果の存在検査は render に任せ、ここでは形だけ確かめる
+            if let Some(tr) = &c.transition {
+                let shape_ok = tr.effect == "cut"
+                    || (!tr.effect.is_empty() && tr.effect.bytes().all(|b| b.is_ascii_lowercase()));
+                if !shape_ok {
+                    e.push(format!(
+                        "{}: transition.effect が cut でも英小文字でもありません: {}",
+                        c.id, tr.effect
+                    ));
+                }
+                if let Some(color) = &tr.color {
+                    let b = color.as_bytes();
+                    if !(b.len() == 7 && b[0] == b'#' && b[1..].iter().all(u8::is_ascii_hexdigit)) {
+                        e.push(format!(
+                            "{}: transition.color が #rrggbb の形ではありません: {}",
+                            c.id, color
+                        ));
+                    }
+                }
+                if tr.effect != "cut" && !tr.duration_ms.is_some_and(|d| d > 0) {
+                    e.push(format!(
+                        "{}: transition.duration_ms は 0 より大きい値が必要です",
+                        c.id
+                    ));
+                }
+            }
         }
         for w in s.cuts.windows(2) {
             if w[0].end_ms != w[1].start_ms {
@@ -370,12 +396,14 @@ mod tests {
                                 kind: Some(VisualKind::Image),
                                 looped: false,
                             }),
+                            transition: None,
                         },
                         CutEntry {
                             id: "S01-C02".into(),
                             start_ms: 2_000,
                             end_ms: 5_000,
                             visual: None,
+                            transition: None,
                         },
                     ],
                     notes: vec![NoteEntry {
@@ -398,6 +426,7 @@ mod tests {
                         start_ms: 5_000,
                         end_ms: 9_000,
                         visual: None,
+                        transition: None,
                     }],
                     notes: vec![],
                 },
@@ -719,6 +748,76 @@ mod tests {
         let mut t = sample();
         t.scenes[0].style = Some("foo".into());
         assert!(t.validate().is_err());
+    }
+
+    fn entry(effect: &str, duration_ms: Option<i64>) -> TransitionEntry {
+        TransitionEntry {
+            effect: effect.into(),
+            size: None,
+            color: None,
+            duration_ms,
+        }
+    }
+
+    #[test]
+    fn cut_transition_is_omitted_when_none_and_old_json_loads() {
+        let mut t = sample();
+        let v: serde_json::Value = serde_json::from_str(&t.to_json_pretty()).unwrap();
+        assert!(v["scenes"][0]["cuts"][0].get("transition").is_none());
+        t.scenes[1].cuts[0].transition = Some(TransitionEntry {
+            effect: "pixelize".into(),
+            size: Some(24),
+            color: Some("#ff0000".into()),
+            duration_ms: Some(600),
+        });
+        t.scenes[0].cuts[1].transition = Some(entry("cut", None));
+        let v: serde_json::Value = serde_json::from_str(&t.to_json_pretty()).unwrap();
+        assert_eq!(
+            v["scenes"][1]["cuts"][0]["transition"],
+            serde_json::json!({"effect":"pixelize","size":24,"color":"#ff0000","duration_ms":600})
+        );
+        assert_eq!(
+            v["scenes"][0]["cuts"][1]["transition"],
+            serde_json::json!({"effect":"cut"})
+        );
+        assert_eq!(load_str(&t.to_json_pretty()).unwrap(), t);
+        // キーの無い古い JSON は None
+        let back = load_str(&sample().to_json_pretty()).unwrap();
+        assert_eq!(back.scenes[0].cuts[0].transition, None);
+    }
+
+    #[test]
+    fn validate_checks_transition_entries() {
+        let set = |t: &mut Timeline, e| t.scenes[0].cuts[1].transition = Some(e);
+        assert!(broken(|t| set(t, entry("fade", Some(500)))).is_empty());
+        assert!(broken(|t| set(t, entry("cut", None))).is_empty());
+        assert!(!broken(|t| set(t, entry("foo1", Some(500)))).is_empty());
+        assert!(!broken(|t| set(t, entry("", Some(500)))).is_empty());
+        assert!(!broken(|t| set(t, entry("Fade", Some(500)))).is_empty());
+        assert!(!broken(|t| set(t, entry("fade", Some(0)))).is_empty());
+        assert!(!broken(|t| set(t, entry("fade", Some(-5)))).is_empty());
+        assert!(!broken(|t| set(t, entry("fade", None))).is_empty());
+    }
+
+    #[test]
+    fn validate_checks_transition_color_shape() {
+        let with = |color: Option<&str>| {
+            broken(|t| {
+                let mut e = entry("fade", Some(500));
+                e.color = color.map(String::from);
+                t.scenes[0].cuts[1].transition = Some(e);
+            })
+        };
+        assert!(with(None).is_empty());
+        assert!(with(Some("#ff0010")).is_empty());
+        assert!(with(Some("#FF00aa")).is_empty());
+        for bad in ["ff0010", "#ff00", "#ff00100", "#gg0000", "", "#ff001é"] {
+            let errs = with(Some(bad));
+            assert!(
+                errs.iter().any(|m| m.contains("transition.color")),
+                "{bad:?}: {errs:?}"
+            );
+        }
     }
 
     #[test]

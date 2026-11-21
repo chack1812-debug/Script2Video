@@ -239,6 +239,7 @@ mod tests {
                 kind: k,
                 looped: l,
             }),
+            transition: None,
         }
     }
 

@@ -88,6 +88,8 @@ pub enum ScriptCommand {
         name: Option<String>,
         /// 行末の `style=bubble|subtitle`。台本に書かれた値そのもの(引き継ぎは別処理)。
         style: Option<crate::config::RenderStyle>,
+        /// `transition=効果 …` で指定した、このシーンへの切替。
+        transition: Option<crate::transition::TransitionSpec>,
         line_no: usize,
     },
     /// `#visual (video loop) 本文`
@@ -101,6 +103,8 @@ pub enum ScriptCommand {
     /// `#cut[C02]`。`id` はカット番号(シーンの頭の C01 は暗黙で、ここには来ない)
     Cut {
         id: Option<u32>,
+        /// `transition=効果 …` で指定した、このカットへの切替。
+        transition: Option<crate::transition::TransitionSpec>,
         line_no: usize,
     },
     /// `#note[N01] 本文`(ト書き)
@@ -246,6 +250,7 @@ mod tests {
                 id: Some(1),
                 name: None,
                 style: None,
+                transition: None,
                 line_no: 1,
             },
             ScriptCommand::Visual {
@@ -256,6 +261,7 @@ mod tests {
             },
             ScriptCommand::Cut {
                 id: Some(2),
+                transition: None,
                 line_no: 1,
             },
             ScriptCommand::Note {

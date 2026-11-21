@@ -87,6 +87,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: duration_ms,
                     visual: None,
+                    transition: None,
                 }],
                 notes: vec![],
             }],

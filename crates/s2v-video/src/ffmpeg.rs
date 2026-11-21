@@ -135,7 +135,7 @@ pub enum Background {
 }
 
 /// 先頭に付ける共通の引数。
-fn base_args() -> Vec<String> {
+pub(crate) fn base_args() -> Vec<String> {
     ["-nostdin", "-hide_banner", "-n"]
         .iter()
         .map(|s| s.to_string())
@@ -149,7 +149,7 @@ fn strs(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-/// カットファイルを作る ffmpeg の引数。
+/// カットファイルを作る ffmpeg の引数(`window_args(bg, overlay_list, 0, n, out, s)` と同じ)。
 pub fn cut_args(
     bg: &Background,
     overlay_list: &str,
@@ -157,7 +157,32 @@ pub fn cut_args(
     out: &str,
     s: &EncodeSettings,
 ) -> Vec<String> {
+    window_args(bg, overlay_list, 0, n, out, s)
+}
+
+/// カットの窓 [from, to)(カット内のコマ)を 1 つのファイルにする ffmpeg の引数。
+/// from < 0 のときは、背景の先頭コマで止めて -from コマ前倒しする。
+/// `overlay_list` は窓に合わせた一覧(`window_intervals` で切り出したもの)を呼び出し側が渡す。
+pub fn window_args(
+    bg: &Background,
+    overlay_list: &str,
+    from: i64,
+    to: i64,
+    out: &str,
+    s: &EncodeSettings,
+) -> Vec<String> {
     let mut a = base_args();
+    a.extend(background_input_args(bg, s));
+    a.extend(overlay_input_args(overlay_list));
+    a.push("-filter_complex".into());
+    a.push(window_filter(bg, from, to, s));
+    a.extend(encode_args(to - from, out, s));
+    a
+}
+
+/// 背景の入力の引数。
+pub(crate) fn background_input_args(bg: &Background, s: &EncodeSettings) -> Vec<String> {
+    let mut a = Vec::new();
     match bg {
         Background::Png { path } | Background::Jpeg { path } => {
             a.extend(strs(&["-loop", "1", "-framerate"]));
@@ -175,13 +200,21 @@ pub fn cut_args(
             a.push(path.clone());
         }
     }
-    a.extend(strs(&["-f", "concat", "-safe", "0"]));
+    a
+}
+
+/// 重ね画像の一覧(concat demuxer)の入力の引数。
+pub(crate) fn overlay_input_args(overlay_list: &str) -> Vec<String> {
+    let mut a = strs(&["-f", "concat", "-safe", "0"]);
     a.extend(strs(&PROTOCOL_WHITELIST));
     a.push("-i".into());
     a.push(overlay_list.to_string());
-    a.push("-filter_complex".into());
-    a.push(cut_filter(bg, n, s));
-    a.extend(strs(&["-map", "[v]", "-an", "-frames:v"]));
+    a
+}
+
+/// 出力のエンコードの引数(`-map [v]` から出力先まで)。n コマ。
+pub(crate) fn encode_args(n: i64, out: &str, s: &EncodeSettings) -> Vec<String> {
+    let mut a = strs(&["-map", "[v]", "-an", "-frames:v"]);
     a.push(n.to_string());
     a.extend(strs(&["-fps_mode", "cfr", "-threads"]));
     a.push(s.threads.to_string());
@@ -215,8 +248,27 @@ pub fn cut_args(
     a
 }
 
-/// カットの `-filter_complex` 文字列(設計書 §4.5)。
+/// カットの `-filter_complex` 文字列(設計書 §4.5)。`window_filter(bg, 0, n, s)` と同じ。
 pub fn cut_filter(bg: &Background, n: i64, s: &EncodeSettings) -> String {
+    window_filter(bg, 0, n, s)
+}
+
+/// 窓 [from, to) の `-filter_complex` 文字列。入力 0 が背景、入力 1 が重ね画像、出力は `[v]`。
+pub fn window_filter(bg: &Background, from: i64, to: i64, s: &EncodeSettings) -> String {
+    layer_filter(bg, 0, 1, from, to, s, "")
+}
+
+/// 背景(入力 `bg_in`)に重ね画像(入力 `ovl_in`)を重ねた窓 [from, to) のフィルタ。
+/// ラベルは `[bg{tag}]`・`[o{tag}]`・`[v{tag}]`(tag が空なら今までのカットと同じ文字列)。
+pub(crate) fn layer_filter(
+    bg: &Background,
+    bg_in: usize,
+    ovl_in: usize,
+    from: i64,
+    to: i64,
+    s: &EncodeSettings,
+    tag: &str,
+) -> String {
     let (w, h, fps) = (s.width, s.height, s.fps);
     let input = match bg {
         Background::Png { .. } => String::new(),
@@ -240,8 +292,24 @@ pub fn cut_filter(bg: &Background, n: i64, s: &EncodeSettings) -> String {
         Background::Video { looped: false, .. } => ",tpad=stop_mode=clone:stop=-1",
         _ => "",
     };
+    // from = 0 は今までの `trim=end_frame={n}` のまま。前倒し(from < 0)は先頭コマを複製して埋める
+    let pre_roll = (-from).max(0);
+    let trim = if from == 0 {
+        format!("trim=end_frame={to}")
+    } else {
+        format!(
+            "trim=start_frame={}:end_frame={}",
+            from + pre_roll,
+            to + pre_roll
+        )
+    };
+    let start_pad = if pre_roll > 0 {
+        format!(",tpad=start_mode=clone:start={pre_roll}")
+    } else {
+        String::new()
+    };
     format!(
-        "[0:v]setpts=PTS-STARTPTS,fps={fps},{fit},setsar=1,format=yuv420p{tpad},trim=end_frame={n},setpts=PTS-STARTPTS[bg];[1:v]setpts=PTS-STARTPTS,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[o];[bg][o]overlay=x=0:y=0:format=yuv420:alpha=straight:eof_action=repeat:repeatlast=1:shortest=0,format=yuv420p[v]"
+        "[{bg_in}:v]setpts=PTS-STARTPTS,fps={fps},{fit},setsar=1,format=yuv420p{tpad}{start_pad},{trim},setpts=PTS-STARTPTS[bg{tag}];[{ovl_in}:v]setpts=PTS-STARTPTS,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[o{tag}];[bg{tag}][o{tag}]overlay=x=0:y=0:format=yuv420:alpha=straight:eof_action=repeat:repeatlast=1:shortest=0,format=yuv420p[v{tag}]"
     )
 }
 
@@ -727,5 +795,99 @@ mod cut_args_golden_tests {
             let want = format!("[0:v]setpts=PTS-STARTPTS,fps=30,{scale_part},setpts=PTS-STARTPTS[bg];[1:v]setpts=PTS-STARTPTS,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[o];[bg][o]overlay=x=0:y=0:format=yuv420:alpha=straight:eof_action=repeat:repeatlast=1:shortest=0,format=yuv420p[v]");
             assert_eq!(f, &want);
         }
+    }
+}
+
+#[cfg(test)]
+mod window_args_tests {
+    use super::*;
+
+    fn st() -> EncodeSettings {
+        EncodeSettings {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            crf: 20,
+            preset: "medium".into(),
+            threads: 4,
+            fit: Fit::Contain,
+            background: [0, 0, 0],
+        }
+    }
+
+    fn vid(looped: bool) -> Background {
+        Background::Video {
+            path: "v.mp4".into(),
+            looped,
+            matrix: "bt709".into(),
+            range: "tv".into(),
+        }
+    }
+
+    fn filter_of(a: &[String]) -> &str {
+        &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1]
+    }
+
+    fn frames_of(a: &[String]) -> &str {
+        &a[a.iter().position(|x| x == "-frames:v").unwrap() + 1]
+    }
+
+    #[test]
+    fn 窓が0からなら今までのカットと同じ() {
+        for bg in [
+            Background::Png {
+                path: "a.png".into(),
+            },
+            vid(false),
+            vid(true),
+        ] {
+            assert_eq!(
+                window_args(&bg, "ovl.txt", 0, 60, "cut.mp4", &st()),
+                cut_args(&bg, "ovl.txt", 60, "cut.mp4", &st()),
+                "{bg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 窓の途中から切り出す() {
+        let a = window_args(&vid(false), "ovl.txt", 53, 68, "w.mp4", &st());
+        let f = filter_of(&a);
+        assert!(
+            f.contains("format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=start_frame=53:end_frame=68,setpts=PTS-STARTPTS[bg]"),
+            "{f}"
+        );
+        assert!(!f.contains("start_mode"), "{f}");
+        assert_eq!(frames_of(&a), "15");
+    }
+
+    #[test]
+    fn 前倒しは先頭コマで止める() {
+        let a = window_args(
+            &Background::Png {
+                path: "a.png".into(),
+            },
+            "ovl.txt",
+            -7,
+            8,
+            "w.mp4",
+            &st(),
+        );
+        let f = filter_of(&a);
+        assert!(
+            f.contains("format=yuv420p,tpad=start_mode=clone:start=7,trim=start_frame=0:end_frame=15,setpts=PTS-STARTPTS[bg]"),
+            "{f}"
+        );
+        assert_eq!(frames_of(&a), "15");
+        // 動画(ループなし)は末尾の止めのあとに前倒しを置く
+        let v = window_args(&vid(false), "ovl.txt", -3, 3, "w.mp4", &st());
+        assert!(
+            filter_of(&v).contains(
+                "tpad=stop_mode=clone:stop=-1,tpad=start_mode=clone:start=3,trim=start_frame=0:end_frame=6"
+            ),
+            "{}",
+            filter_of(&v)
+        );
+        assert_eq!(frames_of(&v), "6");
     }
 }

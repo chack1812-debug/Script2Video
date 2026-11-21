@@ -34,7 +34,7 @@ script2video render <台本.txt> [--config <設定.toml>]
 
 ### 配布パッケージを使う(Rust 不要)
 
-[宇摩コードワークスのサイト](https://umacodeworks.jp/script2video.html)から `Script2Video_v0.2.21.zip` をダウンロードして展開する(GitHub には zip を置いていない)。中身は `script2video.exe`・`install-ffmpeg.ps1`・`Operating Manual.html`・`README.md`。
+[宇摩コードワークスのサイト](https://umacodeworks.jp/script2video.html)から `Script2Video_v0.2.22.zip` をダウンロードして展開する(GitHub には zip を置いていない)。中身は `script2video.exe`・`install-ffmpeg.ps1`・`Operating Manual.html`・`README.md`。
 
 1. PATH の通ったフォルダ(なければ作って PATH に追加)に展開する。
 2. ffmpeg は同梱していない。PowerShell で `install-ffmpeg.ps1` を実行して入れる。
@@ -259,6 +259,17 @@ tracks/S01_C02.mp4     S01-C02 の動画
 - 省略したシーンは直前のシーンの方式を引き継ぐ。台本の最初の `style=` より前のシーン(と最初の `#paragraph` より前の台詞)は `config.toml` の `[render] style` に従う。元に戻すときは `style=bubble` と書く。
 - 字幕のシーンは上の字幕モードの規則(最大 3 行など)に従い、字幕の見た目の設定は全シーンで共通。ト書きはどちらのシーンでも出る。`number` は `style=` をそのまま残す。
 - `bubbles` 画面には字幕のシーンの台詞は出ない。保存しても、そのシーンの台詞の手動配置は消さずに残す。
+
+### カットの切替効果
+
+台本の `#cut` と `#paragraph` の行に `transition=効果 [引数] 時間(ms)` を書くと、カットの切り替わりに効果を付けられる(`#paragraph` では名称の後ろ、`style=` の前。例: `#cut[C02] transition=fade 500` / `#cut[C03] transition=wipeleft #ff0000 800` / `#paragraph[S03] 港の昼 transition=pixelize 24 600`)。
+- 効果は ffmpeg の `xfade` の効果名(58 種。`custom` を除く): `fade` / `wipeleft` / `wiperight` / `wipeup` / `wipedown` / `slideleft` / `slideright` / `slideup` / `slidedown` / `circlecrop` / `rectcrop` / `distance` / `fadeblack` / `fadewhite` / `radial` / `smoothleft` / `smoothright` / `smoothup` / `smoothdown` / `circleopen` / `circleclose` / `vertopen` / `vertclose` / `horzopen` / `horzclose` / `dissolve` / `pixelize` / `diagtl` / `diagtr` / `diagbl` / `diagbr` / `hlslice` / `hrslice` / `vuslice` / `vdslice` / `hblur` / `fadegrays` / `wipetl` / `wipetr` / `wipebl` / `wipebr` / `squeezeh` / `squeezev` / `zoomin` / `fadefast` / `fadeslow` / `hlwind` / `hrwind` / `vuwind` / `vdwind` / `coverleft` / `coverright` / `coverup` / `coverdown` / `revealleft` / `revealright` / `revealup` / `revealdown`。ほかの名前は `output.mp4` を作る前にエラーになる。
+- 引数は省略でき、`#rrggbb` は色(どの効果にも書け、その色を挟んで切り替わる)、整数はブロックの大きさ(px。`pixelize` だけ)。同じ種類は 1 つまで。最後の整数が時間(ミリ秒、1 以上)。
+- 切替の中央が `#cut` の位置になる(`n` コマなら `⌊n/2⌋` コマ前から `n − ⌊n/2⌋` コマ後まで)。総尺と音声との同期は変わらない。隣のカットより長いときは縮めて警告し、2 コマ未満になるときは効果なしの切り替えにする。
+- 吹き出し・ト書き・字幕はカットと一緒に切り替わるので、次のカットの吹き出し・字幕は最大 `⌊n/2⌋` コマ早く出る。
+- 動画全体の最初のカットの指定は、警告して無視する。
+- 効果によっては、使っている ffmpeg の版で使えないことがある(`render` の開始時に確かめ、使えない効果は `output.mp4` を作る前にエラーになる)。大きさを指定した `pixelize` は遅く、1080p で切替 1 つにつき約 4 秒かかる。
+- 既定は `config.toml` の `[render] transition = "fade 500"`(台本と同じ書式)。最初のカット以外のすべての境界に効き、台本の指定が優先する。その行だけ普通の切り替えに戻すときは `transition=cut` と書く(時間は書かない)。書かなければ従来と同じ。
 
 字幕の見た目の設定(`[render]`。字幕として描かれるシーンで使う):
 

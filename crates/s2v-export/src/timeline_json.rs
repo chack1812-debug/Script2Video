@@ -11,7 +11,7 @@ use s2v_core::time::{ceil_ms, floor_ms};
 use s2v_core::visual_timeline::SceneSpans;
 use s2v_timeline::{
     CastEntry, CutEntry, EventEntry, LineEntry, Normalize, NoteEntry, SceneEntry, TakeEntry,
-    Timeline, Trim, Visual,
+    Timeline, TransitionEntry, Trim, Visual,
 };
 
 #[derive(Debug, Clone)]
@@ -67,6 +67,24 @@ fn reason(r: MissingReason) -> s2v_timeline::Reason {
         MissingReason::Silent => R::Silent,
         MissingReason::BadFormat => R::BadFormat,
         MissingReason::Unmeasurable => R::Unmeasurable,
+    }
+}
+
+fn transition_entry(t: &s2v_core::transition::TransitionSpec) -> TransitionEntry {
+    use s2v_core::transition::TransitionSpec;
+    match t {
+        TransitionSpec::Cut => TransitionEntry {
+            effect: "cut".to_string(),
+            size: None,
+            color: None,
+            duration_ms: None,
+        },
+        TransitionSpec::Effect(e) => TransitionEntry {
+            effect: e.effect.clone(),
+            size: e.size,
+            color: e.color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")),
+            duration_ms: Some(e.duration_ms),
+        },
     }
 }
 
@@ -210,6 +228,7 @@ pub fn build_timeline(input: &TimelineInput<'_>) -> anyhow::Result<Timeline> {
                         kind: x.kind.map(kind),
                         looped: x.looped,
                     }),
+                    transition: c.transition.as_ref().map(transition_entry),
                 })
                 .collect(),
             notes: v
@@ -349,6 +368,7 @@ mod tests {
             number,
             at: None,
             visual: None,
+            transition: None,
         }
     }
 
@@ -393,6 +413,7 @@ mod tests {
                             kind: Some(VisualKind::Image),
                             looped: false,
                         }),
+                        transition: None,
                     }],
                     notes: vec![],
                 },
@@ -645,6 +666,42 @@ mod tests {
         );
         let v = timeline_value(&input_with(&placement, &audio, &visuals)).unwrap();
         assert!(v["lines"][1]["measured_lufs"].is_null());
+    }
+
+    #[test]
+    fn cut_transition_is_exported_only_when_written() {
+        use s2v_core::transition::{Transition, TransitionSpec};
+        let audio = sample_audio();
+        let placement = sample_placement();
+        let (visuals, _) = layout_visuals(&placement.scenes, ceil_ms(216_001));
+        let v = timeline_value(&sample_input(&placement, &audio, &visuals)).unwrap();
+        assert!(v["scenes"][0]["cuts"][0].get("transition").is_none());
+        assert!(v["scenes"][1]["cuts"][0].get("transition").is_none());
+
+        let mut placement = sample_placement();
+        placement.scenes[0].cuts.push(PlacedCut {
+            number: 2,
+            at: Some(48_000),
+            visual: None,
+            transition: Some(TransitionSpec::Cut),
+        });
+        placement.scenes[1].cuts[0].transition = Some(TransitionSpec::Effect(Transition {
+            effect: "pixelize".into(),
+            size: Some(24),
+            color: Some([255, 0, 0]),
+            duration_ms: 600,
+        }));
+        let (visuals, _) = layout_visuals(&placement.scenes, ceil_ms(216_001));
+        let v = timeline_value(&sample_input(&placement, &audio, &visuals)).unwrap();
+        assert_eq!(
+            v["scenes"][1]["cuts"][0]["transition"],
+            serde_json::json!({"effect":"pixelize","size":24,"color":"#ff0000","duration_ms":600})
+        );
+        assert_eq!(
+            v["scenes"][0]["cuts"][1]["transition"],
+            serde_json::json!({"effect":"cut"})
+        );
+        assert!(v["scenes"][0]["cuts"][0].get("transition").is_none());
     }
 
     #[test]

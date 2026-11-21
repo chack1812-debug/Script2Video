@@ -47,6 +47,7 @@ fn cut(id: &str, s: i64, e: i64) -> CutEntry {
         start_ms: s,
         end_ms: e,
         visual: None,
+        transition: None,
     }
 }
 

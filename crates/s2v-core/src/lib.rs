@@ -5,6 +5,7 @@ pub mod numbering;
 pub mod parser;
 pub mod placement;
 pub mod time;
+pub mod transition;
 pub mod types;
 pub mod validate;
 pub mod visual_timeline;

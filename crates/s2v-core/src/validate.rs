@@ -163,7 +163,7 @@ pub fn validate(scenes: &[Scene]) -> Diagnostics {
                 )),
                 _ => {}
             },
-            ScriptItem::Command(ScriptCommand::Cut { id, line_no })
+            ScriptItem::Command(ScriptCommand::Cut { id, line_no, .. })
             | ScriptItem::Command(ScriptCommand::Note { id, line_no, .. }) => {
                 if block.is_none() {
                     s00_open = true;

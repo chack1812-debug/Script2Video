@@ -809,6 +809,35 @@ mod tests {
     }
 
     #[test]
+    fn 切替つきの_cut_と_paragraph_にも番号が付く() {
+        let n = run(
+            "#paragraph transition=fade 800
+#cut transition=fade 500
+#cut transition=cut
+",
+            &IdsRecord::default(),
+        );
+        assert_eq!(
+            n.text,
+            script(
+                "#paragraph[S01] transition=fade 800
+#cut[C02] transition=fade 500
+#cut[C03] transition=cut
+"
+            )
+        );
+    }
+
+    #[test]
+    fn 番号がある切替つきの行は変えない() {
+        let body = "#paragraph[S07] 朝 transition=fade 800 style=subtitle
+#cut[C05] transition=cut
+";
+        let n = run(body, &IdsRecord::default());
+        assert_eq!(n.text, script(body));
+    }
+
+    #[test]
     fn paragraph_like_command_is_untouched() {
         let src = script("#paragraphXYZ\n#paragraph[S01]\n");
         let n = number_script(&src, &IdsRecord::default()).unwrap();

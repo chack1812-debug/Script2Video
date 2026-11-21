@@ -133,7 +133,7 @@ footer { margin-top: 64px; color: var(--muted); font-size: 13px; border-top: 1px
 <div class="layout">
 <nav class="toc" aria-label="目次">
   <div class="brand">Script2Video</div>
-  <div class="ver">取扱説明書(v0.2.21・2026-11-08 時点)</div>
+  <div class="ver">取扱説明書(v0.2.22・2026-11-21 時点)</div>
   <ol>
     <li><a href="#overview">1. 概要と作業の流れ</a></li>
     <li><a href="#install">2. インストールと前提</a></li>
@@ -167,7 +167,7 @@ footer { margin-top: 64px; color: var(--muted); font-size: 13px; border-top: 1px
 
 <main>
 <h1>Script2Video 取扱説明書</h1>
-<p class="lead">台本と収録音声から、音声・字幕・タイムラインを作り、画像・動画の素材と縦書きの吹き出し・ト書きを合成して、完成動画 <code>output.mp4</code> を書き出すコマンドラインツールです。この説明書は v0.2.21(2026-11-08 時点)に合わせています。v0.2.1 で、台詞を最下段の横書きの字幕で出す字幕モード(<a href="#subtitle">字幕モード</a>)を追加しました。v0.2.20 で、台本の <code>#paragraph</code> に <code>style=</code> を書いて、シーンごとに字幕と吹き出しを切り替えられるようにしました。v0.2.21 で、台詞行の <code>style=</code> で合成役の台詞だけスタイルを変えられるようにしました。</p>
+<p class="lead">台本と収録音声から、音声・字幕・タイムラインを作り、画像・動画の素材と縦書きの吹き出し・ト書きを合成して、完成動画 <code>output.mp4</code> を書き出すコマンドラインツールです。この説明書は v0.2.22(2026-11-21 時点)に合わせています。v0.2.1 で、台詞を最下段の横書きの字幕で出す字幕モード(<a href="#subtitle">字幕モード</a>)を追加しました。v0.2.20 で、台本の <code>#paragraph</code> に <code>style=</code> を書いて、シーンごとに字幕と吹き出しを切り替えられるようにしました。v0.2.21 で、台詞行の <code>style=</code> で合成役の台詞だけスタイルを変えられるようにしました。v0.2.22 で、<code>#cut</code>/<code>#paragraph</code> の <code>transition=</code> で、カットの切り替わりに効果(<a href="#transition">カットの切替効果</a>)を付けられるようにしました。</p>
 
 <!-- 1 -->
 <h2 id="overview">1. 概要と作業の流れ</h2>
@@ -205,7 +205,7 @@ script2video render  第1話.txt [--config 設定.toml]</code></pre>
 <!-- 2 -->
 <h2 id="install">2. インストールと前提</h2>
 <h3>インストール(配布パッケージ)</h3>
-<p>Rust は不要です。<a href="https://umacodeworks.jp/script2video.html">宇摩コードワークスのサイト</a>から <code>Script2Video_v0.2.21.zip</code> をダウンロードし、PATH の通ったフォルダに展開します。ffmpeg は同梱していないので、展開した <code>install-ffmpeg.ps1</code> を PowerShell で実行して入れます。<code>script2video --help</code> で動作を確認します。</p>
+<p>Rust は不要です。<a href="https://umacodeworks.jp/script2video.html">宇摩コードワークスのサイト</a>から <code>Script2Video_v0.2.22.zip</code> をダウンロードし、PATH の通ったフォルダに展開します。ffmpeg は同梱していないので、展開した <code>install-ffmpeg.ps1</code> を PowerShell で実行して入れます。<code>script2video --help</code> で動作を確認します。</p>
 <h3>インストール(ソースからビルド)</h3>
 <pre><code># リポジトリの直下で実行。~/.cargo/bin/script2video.exe に入ります(PATH に ~/.cargo/bin が必要)
 cargo install --path crates/s2v-cli --locked
@@ -301,7 +301,7 @@ paragraph 1000
 <thead><tr><th>コマンド</th><th>意味</th></tr></thead>
 <tbody>
 <tr><td><code>#paragraph[S02] 名称</code></td><td>シーンの区切り。番号は <code>number</code> が書き込みます。名称は省略できます。</td></tr>
-<tr><td><code>#cut[C02]</code></td><td>シーンの中で素材を切り替えます(シーンの頭は暗黙の <code>C01</code>)。</td></tr>
+<tr><td><code>#cut[C02]</code></td><td>シーンの中で素材を切り替えます(シーンの頭は暗黙の <code>C01</code>)。切り替わりに効果を付けるには <code>transition=</code>(<a href="#transition">カットの切替効果</a>)。</td></tr>
 <tr><td><code>#visual (印) 本文</code></td><td>直前のカットの情景。印は <code>image</code>・<code>video</code>・<code>loop</code>(例 <code>(video loop)</code>)。</td></tr>
 <tr><td><code>#note[N01] 本文</code></td><td>ト書き。動画では枠の中に縦書きで表示します。</td></tr>
 <tr><td><code>#pause ミリ秒</code></td><td>無音。台本の最後に書くと、その長さだけ音声の末尾の無音になります。</td></tr>
@@ -485,6 +485,7 @@ script2video bubbles 第1話.txt --port 8765 --no-open</code></pre>
 <tr><td><code>ffmpeg</code> / <code>ffprobe</code></td><td>PATH から</td><td>ffmpeg・ffprobe の場所</td></tr>
 <tr><td><code>jobs</code></td><td>1</td><td>カットを同時に作る ffmpeg の数</td></tr>
 <tr><td><code>style</code></td><td><code>bubble</code></td><td>台詞の見せ方(<code>bubble</code>: 縦書きの吹き出し / <code>subtitle</code>: 最下段の横書きの字幕)</td></tr>
+<tr><td><code>transition</code></td><td>なし</td><td>カットの切り替わりの既定の効果(例: <code>"fade 500"</code>。台本と同じ書式で、台本の指定が優先。<a href="#transition">カットの切替効果</a>)</td></tr>
 </tbody>
 </table>
 
@@ -529,6 +530,22 @@ script2video bubbles 第1話.txt --port 8765 --no-open</code></pre>
 <p>台詞が四行以上になるとき、または同時に出る字幕の積み上げが画面に収まらないときは、<code>render</code> は <code>output.mp4</code> を作らず(前回の <code>output.mp4</code> も変えず)、該当する台詞をすべて <code>Process.log</code> に警告として書き、終了コード 1 で終わります。「台詞が四行以上」の警告には、台詞の ID・役名・行数・本文が入ります。</p>
 <p>直し方: 台本の台詞を短く分け、<code>number</code> と <code>build</code> をやり直してから <code>render</code> をやり直します。<code>build</code> をやり直さないと、<code>render</code> は台本が <code>build</code> の後に変わったという警告を出し、古いタイムラインのまま進みます。</p>
 </div>
+<h3 id="transition">カットの切替効果(transition=)</h3>
+<p>台本の <code>#cut</code> と <code>#paragraph</code> の行に <code>transition=効果 [引数] 時間(ms)</code> を書くと、カットの切り替わりに効果を付けられます(<code>#paragraph</code> では名称の後ろ、<code>style=</code> の前に書きます)。</p>
+<pre><code>#cut[C02] transition=fade 500
+#cut[C03] transition=wipeleft #ff0000 800
+#paragraph[S03] 港の昼 transition=pixelize 24 600 style=subtitle</code></pre>
+<ul>
+<li>効果は ffmpeg の <code>xfade</code> の効果名(58 種。<code>custom</code> を除く)です: <code>fade</code> / <code>wipeleft</code> / <code>wiperight</code> / <code>wipeup</code> / <code>wipedown</code> / <code>slideleft</code> / <code>slideright</code> / <code>slideup</code> / <code>slidedown</code> / <code>circlecrop</code> / <code>rectcrop</code> / <code>distance</code> / <code>fadeblack</code> / <code>fadewhite</code> / <code>radial</code> / <code>smoothleft</code> / <code>smoothright</code> / <code>smoothup</code> / <code>smoothdown</code> / <code>circleopen</code> / <code>circleclose</code> / <code>vertopen</code> / <code>vertclose</code> / <code>horzopen</code> / <code>horzclose</code> / <code>dissolve</code> / <code>pixelize</code> / <code>diagtl</code> / <code>diagtr</code> / <code>diagbl</code> / <code>diagbr</code> / <code>hlslice</code> / <code>hrslice</code> / <code>vuslice</code> / <code>vdslice</code> / <code>hblur</code> / <code>fadegrays</code> / <code>wipetl</code> / <code>wipetr</code> / <code>wipebl</code> / <code>wipebr</code> / <code>squeezeh</code> / <code>squeezev</code> / <code>zoomin</code> / <code>fadefast</code> / <code>fadeslow</code> / <code>hlwind</code> / <code>hrwind</code> / <code>vuwind</code> / <code>vdwind</code> / <code>coverleft</code> / <code>coverright</code> / <code>coverup</code> / <code>coverdown</code> / <code>revealleft</code> / <code>revealright</code> / <code>revealup</code> / <code>revealdown</code>。ほかの名前は、<code>output.mp4</code> を作る前にエラーで止まります。</li>
+<li>引数は省略できます。<code>#rrggbb</code> は色(どの効果にも書け、その色を挟んで切り替わります)、整数はブロックの大きさ(px。<code>pixelize</code> だけ)です。同じ種類の引数は 1 つまでです。最後の整数が時間(ミリ秒、1 以上)です。</li>
+<li>切替の中央が <code>#cut</code> の位置になります。時間が <code>n</code> コマなら、位置の <code>⌊n/2⌋</code> コマ前から <code>n − ⌊n/2⌋</code> コマ後までが切替の区間です。動画全体の長さと音声との同期は変わりません。</li>
+<li>隣のカットより切替が長いときは、収まるように縮めて警告します。縮めて 2 コマ未満になるときは、効果なしの切り替えにして警告します。</li>
+<li>吹き出し・ト書き・字幕はカットと一緒に切り替わるので、次のカットの吹き出し・字幕は最大 <code>⌊n/2⌋</code> コマ早く出ます。</li>
+<li>動画全体の最初のカットの指定は、警告して無視します。</li>
+<li>効果によっては、使っている ffmpeg の版で使えないことがあります(<code>render</code> の開始時に確かめ、使えない効果は <code>output.mp4</code> を作る前にエラーで止まります)。大きさを指定した <code>pixelize</code> は遅く、1080p で切替 1 つにつき約 4 秒かかります。</li>
+<li>既定は <code>config.toml</code> の <code>[render]</code> の <code>transition = "fade 500"</code>(台本と同じ書式)で決めます。最初のカット以外のすべての境界に効き、台本で <code>transition=</code> を書いた所はそちらが優先します。その行だけ普通の切り替えに戻すときは <code>transition=cut</code> と書きます(時間は書きません)。<code>transition=</code> を書かず、<code>[render] transition</code> も無い台本は、従来と同じに動きます。</li>
+<li>ffmpeg は 6.0 以上が必要です(<a href="#install">前提</a>)。</li>
+</ul>
 <h3>[prompts]</h3>
 <table>
 <thead><tr><th>キー</th><th>既定</th><th>意味</th></tr></thead>
@@ -611,7 +628,7 @@ script2video bubbles 第1話.txt --port 8765 --no-open</code></pre>
 </div>
 <p>開発者向けの設計は <code>docs/superpowers/specs/</code>、台本の詳しい規則は <code>台本仕様.md</code>、コマンドの詳細は <code>README.md</code> を参照してください。</p>
 
-<footer>Script2Video 取扱説明書 — v0.2.21(2026-11-08 時点)に基づく。</footer>
+<footer>Script2Video 取扱説明書 — v0.2.22(2026-11-21 時点)に基づく。</footer>
 </main>
 </div>
 </body>

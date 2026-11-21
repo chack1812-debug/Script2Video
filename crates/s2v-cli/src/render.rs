@@ -8,17 +8,21 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use s2v_core::config::{Fit as CoreFit, RenderConfig};
+use s2v_core::transition::TransitionSpec;
 use s2v_export::wavio::read_stereo_48k;
 use s2v_render::bubbles::Placed;
 use s2v_render::draw::Overlay;
 use s2v_render::font::FontFace;
 use s2v_render::scene::{compose, draw_item, Item, Placement, SubtitleIssue, SubtitleProblem};
+use s2v_timeline::{CutEntry, Timeline};
 use s2v_video::audio_check::{check_audio, check_av_length, decode_args, f32le, is_silent};
 use s2v_video::ffmpeg::{
-    concat_args, concat_list, cut_args, mux_args, Background, EncodeSettings, Fit,
+    concat_args, concat_list, cut_args, mux_args, window_args, Background, EncodeSettings, Fit,
 };
 use s2v_video::frames::{overlay_list, total_frames, CutPlan};
 use s2v_video::probe::{check_cut, check_cuts_consistent, check_output, probe_args};
+use s2v_video::transition::{plan_segments, window_intervals, Segment, TransitionParams};
+use s2v_video::xfade::{parse_xfade_effects, transition_args, TransitionInput};
 
 use crate::layout::{check_contained, normalize_path, script_folder};
 use crate::prepare::{preflight, prepare, probe_file, run_checked, MissingAssets, Prepared};
@@ -192,6 +196,116 @@ fn subtitle_issue_message(i: &SubtitleIssue) -> String {
     }
 }
 
+/// カットごとの、そのカットへ入る境界の切替(`plans` と同じ並び。None はハードカット)。
+/// 台本(`timeline.json` のカットの `transition`)の指定が優先し、無ければ `config.toml` の既定。
+/// `cut` は既定を打ち消してハードカットにする。`plans[0]` は入る元が無いので常に None。
+/// カットはカット ID で引くので、`plan_cuts` が落としたカット(コマ数 0)の指定は使われない。
+pub fn resolve_specs(
+    plans: &[CutPlan],
+    tl: &Timeline,
+    default: &Option<TransitionSpec>,
+) -> Vec<Option<TransitionParams>> {
+    let by_id: BTreeMap<&str, &CutEntry> = tl
+        .scenes
+        .iter()
+        .flat_map(|s| &s.cuts)
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let from_default = || match default {
+        Some(TransitionSpec::Effect(t)) => Some(TransitionParams {
+            effect: t.effect.clone(),
+            size: t.size,
+            color: t.color,
+            duration_ms: t.duration_ms,
+        }),
+        Some(TransitionSpec::Cut) | None => None,
+    };
+    plans
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if i == 0 {
+                return None;
+            }
+            match by_id
+                .get(p.cut_id.as_str())
+                .and_then(|c| c.transition.as_ref())
+            {
+                Some(t) if t.effect == "cut" => None,
+                // duration_ms が無い効果は timeline.json の検証で弾かれている
+                Some(t) => t.duration_ms.map(|ms| TransitionParams {
+                    effect: t.effect.clone(),
+                    size: t.size,
+                    color: t.color.as_deref().and_then(RenderConfig::rgb),
+                    duration_ms: ms,
+                }),
+                None => from_default(),
+            }
+        })
+        .collect()
+}
+
+/// `plan_cuts` が落としたカット(コマ数 0)や、落とした結果として動画の先頭になったカットに
+/// 台本の切替の指定があるとき、その指定が使われない旨の警告を作る(仕様 5.1「警告して無視」)。
+/// `cut` は切替ではないので警告しない。台本の最初のカットの指定は validate が警告する。
+pub fn dropped_transition_warnings(plans: &[CutPlan], tl: &Timeline) -> Vec<String> {
+    let kept: BTreeSet<&str> = plans.iter().map(|p| p.cut_id.as_str()).collect();
+    let cuts: Vec<&CutEntry> = tl.scenes.iter().flat_map(|s| &s.cuts).collect();
+    let has_transition = |c: &CutEntry| c.transition.as_ref().is_some_and(|t| t.effect != "cut");
+    let mut warnings = Vec::new();
+    for c in &cuts {
+        if !kept.contains(c.id.as_str()) && has_transition(c) {
+            warnings.push(format!(
+                "カット {} は長さが 0 コマで動画に出ないので、そのカットの切替の指定は無視します",
+                c.id
+            ));
+        }
+    }
+    if let (Some(first), Some(head)) = (plans.first(), cuts.first()) {
+        if first.cut_id != head.id {
+            if let Some(c) = cuts.iter().find(|c| c.id == first.cut_id) {
+                if has_transition(c) {
+                    warnings.push(format!(
+                        "カット {} は動画の最初のカットになるので、入る元が無く、切替の指定は無視します",
+                        c.id
+                    ));
+                }
+            }
+        }
+    }
+    warnings
+}
+
+/// 使う切替の効果が、ffmpeg の `xfade` の効果の一覧 `available` にあるかを確かめる。
+pub fn check_effects(
+    available: &BTreeSet<String>,
+    specs: &[Option<TransitionParams>],
+) -> Result<(), String> {
+    let missing: BTreeSet<&str> = specs
+        .iter()
+        .flatten()
+        .map(|p| p.effect.as_str())
+        .filter(|e| !available.contains(*e))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "使っている ffmpeg の xfade に無い切替効果です: {}(使える効果は ffmpeg -hide_banner -h filter=xfade で確かめられます)",
+        missing.into_iter().collect::<Vec<_>>().join("、")
+    ))
+}
+
+/// 作るファイル 1 つ(カット本体または切替クリップ)。
+struct SegmentJob {
+    /// `cut_NNNN.mp4` / `tr_NNNN.mp4`
+    name: String,
+    /// ログに書く説明(カット ID など)
+    label: String,
+    /// 期待するコマ数
+    frames: i64,
+}
+
 fn render_main(
     args: &RenderArgs,
     cfg: &RenderConfig,
@@ -228,6 +342,27 @@ fn render_main(
         log.warn("output.mp4 は作っていません(変更もしていません)");
         return Ok(RenderEnd::Refused);
     }
+
+    // 切替: 台本の指定と config.toml の既定を解決し、使う効果が ffmpeg にあるかを
+    // 作業フォルダに触る前に確かめる(切替が 1 つも無ければ ffmpeg に問い合わせない)
+    let specs = resolve_specs(&plans, &tl, &cfg.transition);
+    if specs.iter().any(Option::is_some) {
+        let help = run_checked(
+            &ffmpeg,
+            &["-hide_banner".into(), "-h".into(), "filter=xfade".into()],
+            dir,
+        )?;
+        check_effects(
+            &parse_xfade_effects(&String::from_utf8_lossy(&help)),
+            &specs,
+        )?;
+    }
+    let (segments, mut segment_warnings) = plan_segments(&plans, &specs, cfg.fps);
+    segment_warnings.extend(dropped_transition_warnings(&plans, &tl));
+    for w in &segment_warnings {
+        log.warn(w);
+    }
+
     let total = total_frames(tl.duration_ms, cfg.fps);
     let seg = dir.join("work").join("render").join("seg");
     let backgrounds: Vec<Background> = plans
@@ -265,39 +400,126 @@ fn render_main(
         },
         background: RenderConfig::rgb(&cfg.background).unwrap_or([0, 0, 0]),
     };
-    let mut cut_files = Vec::new();
+    let write_list = |name: &str, text: String| {
+        std::fs::write(seg.join(name), text).map_err(|e| format!("{name} を書けません: {e}"))
+    };
+    let mut seg_jobs: Vec<SegmentJob> = Vec::new();
     let mut ffmpeg_jobs: Vec<Vec<String>> = Vec::new();
-    for (i, plan) in plans.iter().enumerate() {
-        let no = i + 1;
-        let (cut_name, list_name) = (format!("cut_{no:04}.mp4"), format!("ovl_{no:04}.txt"));
-        std::fs::write(
-            seg.join(&list_name),
-            overlay_list(&per_cut[i], plan.frames, cfg.fps),
-        )
-        .map_err(|e| format!("{list_name} を書けません: {e}"))?;
-        ffmpeg_jobs.push(cut_args(
-            &backgrounds[i],
-            &list_name,
-            plan.frames,
-            &cut_name,
-            &settings,
-        ));
-        cut_files.push(cut_name);
+    let mut tr_no = 0;
+    for segment in &segments {
+        match segment {
+            Segment::Body { cut: i, from, to } => {
+                let (i, plan) = (*i, &plans[*i]);
+                let no = i + 1;
+                let (cut_name, list_name) =
+                    (format!("cut_{no:04}.mp4"), format!("ovl_{no:04}.txt"));
+                if (*from, *to) == (0, plan.frames) {
+                    // 切替の無いカット: 今までと同じ
+                    write_list(&list_name, overlay_list(&per_cut[i], plan.frames, cfg.fps))?;
+                    ffmpeg_jobs.push(cut_args(
+                        &backgrounds[i],
+                        &list_name,
+                        plan.frames,
+                        &cut_name,
+                        &settings,
+                    ));
+                } else {
+                    // 切替の区間を除いたカットの本体
+                    write_list(
+                        &list_name,
+                        overlay_list(
+                            &window_intervals(&per_cut[i], *from, *to),
+                            to - from,
+                            cfg.fps,
+                        ),
+                    )?;
+                    ffmpeg_jobs.push(window_args(
+                        &backgrounds[i],
+                        &list_name,
+                        *from,
+                        *to,
+                        &cut_name,
+                        &settings,
+                    ));
+                }
+                seg_jobs.push(SegmentJob {
+                    name: cut_name,
+                    label: plan.cut_id.clone(),
+                    frames: to - from,
+                });
+            }
+            Segment::Transition {
+                prev,
+                next,
+                boundary,
+            } => {
+                tr_no += 1;
+                let (pre, post) = (boundary.pre, boundary.post);
+                let len = plans[*prev].frames;
+                let name = format!("tr_{tr_no:04}.mp4");
+                let (prev_list, next_list) = (
+                    format!("ovl_tr_{tr_no:04}_prev.txt"),
+                    format!("ovl_tr_{tr_no:04}_next.txt"),
+                );
+                // 前のカットは [L − pre, L + post)(延長つき)、次のカットは [−pre, post)(前倒しつき)
+                write_list(
+                    &prev_list,
+                    overlay_list(
+                        &window_intervals(&per_cut[*prev], len - pre, len + post),
+                        pre + post,
+                        cfg.fps,
+                    ),
+                )?;
+                write_list(
+                    &next_list,
+                    overlay_list(
+                        &window_intervals(&per_cut[*next], -pre, post),
+                        pre + post,
+                        cfg.fps,
+                    ),
+                )?;
+                ffmpeg_jobs.push(transition_args(
+                    &TransitionInput {
+                        bg: &backgrounds[*prev],
+                        overlay_list: &prev_list,
+                        from: len - pre,
+                        to: len + post,
+                    },
+                    &TransitionInput {
+                        bg: &backgrounds[*next],
+                        overlay_list: &next_list,
+                        from: -pre,
+                        to: post,
+                    },
+                    boundary,
+                    &name,
+                    &settings,
+                ));
+                seg_jobs.push(SegmentJob {
+                    name,
+                    label: format!(
+                        "{} → {} の切替 {}",
+                        plans[*prev].cut_id, plans[*next].cut_id, boundary.params.effect
+                    ),
+                    frames: pre + post,
+                });
+            }
+        }
     }
 
-    // 10. カットファイル(jobs 個まで並列)
+    // 10. カットファイル・切替クリップ(jobs 個まで並列)
     let results = run_parallel(&ffmpeg, &seg, &ffmpeg_jobs, cfg.jobs as usize);
     let mut first_error = None;
-    for (i, r) in results.iter().enumerate() {
+    for (job, r) in seg_jobs.iter().zip(&results) {
         match r {
             Some(Ok(d)) => log.info(format!(
                 "{} を作りました({}、{:.2} 秒)",
-                cut_files[i],
-                plans[i].cut_id,
+                job.name,
+                job.label,
                 d.as_secs_f64()
             )),
             Some(Err(e)) => {
-                first_error.get_or_insert_with(|| format!("{}: {e}", plans[i].cut_id));
+                first_error.get_or_insert_with(|| format!("{}: {e}", job.label));
             }
             None => {}
         }
@@ -306,18 +528,20 @@ fn render_main(
         return Err(e);
     }
 
-    // 11. カットの検査・連結・多重化
+    // 11. カットの検査・連結・多重化(コマ数の期待値は切替の区間を差し引いた値)
     let mut probes = Vec::new();
     let mut internal = Vec::new();
-    for (i, name) in cut_files.iter().enumerate() {
+    for job in &seg_jobs {
+        let name = &job.name;
         let p = probe_file(&ffprobe, &probe_args(name), &seg)?;
         internal.extend(
-            check_cut(&p, plans[i].frames, cfg.fps)
+            check_cut(&p, job.frames, cfg.fps)
                 .into_iter()
                 .map(|e| format!("{name}: {e}")),
         );
         probes.push((name.clone(), p));
     }
+    let cut_files: Vec<String> = seg_jobs.into_iter().map(|j| j.name).collect();
     internal.extend(check_cuts_consistent(&probes));
     if !internal.is_empty() {
         return Err(format!(
@@ -422,6 +646,7 @@ fn run_parallel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use s2v_core::transition::Transition;
     use s2v_render::scene::place_items;
     use s2v_render::ItemKind;
     use s2v_video::frames::Interval;
@@ -665,6 +890,201 @@ mod tests {
         );
         let m = subtitle_issue_message(&issue(None, SubtitleProblem::TooManyLines { lines: 4 }));
         assert!(m.starts_with("S01-L009: 台詞が四行以上(4 行)"), "{m}");
+    }
+
+    fn timeline_with(cuts: &[(&str, Option<serde_json::Value>)]) -> Timeline {
+        let cuts: Vec<serde_json::Value> = cuts
+            .iter()
+            .enumerate()
+            .map(|(i, (id, tr))| {
+                let mut c = serde_json::json!({
+                    "id": id, "start_ms": i * 1000, "end_ms": (i + 1) * 1000, "visual": null
+                });
+                if let Some(t) = tr {
+                    c["transition"] = t.clone();
+                }
+                c
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 3, "script": "a.txt", "script_sha256": "", "audio_sha256": "",
+            "sample_rate": 48000, "duration_ms": cuts.len() * 1000,
+            "normalize": {"target_lufs": -16.0}, "cast": [],
+            "scenes": [{
+                "id": "S01", "name": null, "index": 0, "silent": false,
+                "start_ms": 0, "end_ms": cuts.len() * 1000, "cuts": cuts, "notes": []
+            }],
+            "takes": [], "lines": [], "events": []
+        }))
+        .unwrap()
+    }
+
+    fn params(
+        effect: &str,
+        color: Option<[u8; 3]>,
+        size: Option<u32>,
+        ms: i64,
+    ) -> TransitionParams {
+        TransitionParams {
+            effect: effect.into(),
+            size,
+            color,
+            duration_ms: ms,
+        }
+    }
+
+    fn fade_default(ms: i64) -> Option<TransitionSpec> {
+        Some(TransitionSpec::Effect(Transition {
+            effect: "fade".into(),
+            size: None,
+            color: None,
+            duration_ms: ms,
+        }))
+    }
+
+    #[test]
+    fn resolve_specs_prefers_the_script_and_cut_cancels_the_default() {
+        let tl = timeline_with(&[
+            (
+                "S01-C01",
+                Some(serde_json::json!({"effect": "wipeleft", "duration_ms": 300})),
+            ),
+            ("S01-C02", None),
+            (
+                "S01-C03",
+                Some(serde_json::json!({
+                    "effect": "pixelize", "size": 24, "color": "#ff0010", "duration_ms": 600
+                })),
+            ),
+            ("S01-C04", Some(serde_json::json!({"effect": "cut"}))),
+        ]);
+        let plans: Vec<CutPlan> = ["S01-C01", "S01-C02", "S01-C03", "S01-C04"]
+            .iter()
+            .map(|id| plan(id, &[(0, &[])]))
+            .collect();
+        // 既定なし: 台本の指定だけ。plans[0] は常に None
+        assert_eq!(
+            resolve_specs(&plans, &tl, &None),
+            vec![
+                None,
+                None,
+                Some(params("pixelize", Some([255, 0, 16]), Some(24), 600)),
+                None
+            ]
+        );
+        // 既定あり: 指定の無い C02 だけに既定が効き、C04 の cut は既定を打ち消す
+        assert_eq!(
+            resolve_specs(&plans, &tl, &fade_default(500)),
+            vec![
+                None,
+                Some(params("fade", None, None, 500)),
+                Some(params("pixelize", Some([255, 0, 16]), Some(24), 600)),
+                None
+            ]
+        );
+        // 既定が cut なら、指定の無い境界はハードカット
+        assert_eq!(
+            resolve_specs(&plans, &tl, &Some(TransitionSpec::Cut))[1],
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_specs_ignores_cuts_dropped_by_plan_cuts() {
+        // C02(長さ 0 で plan_cuts が落とした)の指定は使われない
+        let tl = timeline_with(&[
+            ("S01-C01", None),
+            (
+                "S01-C02",
+                Some(serde_json::json!({"effect": "fade", "duration_ms": 1000})),
+            ),
+            (
+                "S01-C03",
+                Some(serde_json::json!({"effect": "dissolve", "duration_ms": 500})),
+            ),
+        ]);
+        let plans = vec![plan("S01-C01", &[(0, &[])]), plan("S01-C03", &[(0, &[])])];
+        assert_eq!(
+            resolve_specs(&plans, &tl, &None),
+            vec![None, Some(params("dissolve", None, None, 500))]
+        );
+        // 最初のカットが落ちても、plans[0] は None
+        let plans = vec![plan("S01-C02", &[(0, &[])]), plan("S01-C03", &[(0, &[])])];
+        assert_eq!(resolve_specs(&plans, &tl, &fade_default(500))[0], None);
+        assert!(resolve_specs(&[], &tl, &fade_default(500)).is_empty());
+    }
+
+    #[test]
+    fn dropped_cuts_with_a_script_transition_are_warned() {
+        let tl = timeline_with(&[
+            (
+                "S01-C01",
+                Some(serde_json::json!({"effect": "fade", "duration_ms": 300})),
+            ),
+            (
+                "S01-C02",
+                Some(serde_json::json!({"effect": "fade", "duration_ms": 1000})),
+            ),
+            ("S01-C03", Some(serde_json::json!({"effect": "cut"}))),
+            (
+                "S01-C04",
+                Some(serde_json::json!({"effect": "dissolve", "duration_ms": 500})),
+            ),
+            ("S01-C05", None),
+        ]);
+        // C01(最初)・C02・C03 が 0 コマで落ちた。C04 が先頭になる
+        let plans = vec![plan("S01-C04", &[(0, &[])]), plan("S01-C05", &[(0, &[])])];
+        let w = dropped_transition_warnings(&plans, &tl);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(
+            w[0].contains("S01-C01") && w[0].contains("無視"),
+            "{}",
+            w[0]
+        );
+        assert!(
+            w[1].contains("S01-C02") && w[1].contains("無視"),
+            "{}",
+            w[1]
+        );
+        // 先頭になった C04 の指定も、入る元が無いので無視される
+        assert!(
+            w[2].contains("S01-C04") && w[2].contains("無視"),
+            "{}",
+            w[2]
+        );
+        // 落ちたカットが無く、先頭が台本の最初のカットなら警告なし
+        let plans: Vec<CutPlan> = ["S01-C01", "S01-C02", "S01-C03", "S01-C04", "S01-C05"]
+            .iter()
+            .map(|id| plan(id, &[(0, &[])]))
+            .collect();
+        assert!(dropped_transition_warnings(&plans, &tl).is_empty());
+    }
+
+    #[test]
+    fn check_effects_reports_unknown_effects_in_japanese() {
+        let available: BTreeSet<String> = ["fade", "wipeleft", "pixelize"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let ok = vec![
+            None,
+            Some(params("fade", None, None, 500)),
+            Some(params("pixelize", None, Some(24), 500)),
+        ];
+        assert_eq!(check_effects(&available, &ok), Ok(()));
+        assert_eq!(check_effects(&available, &[]), Ok(()));
+        let bad = vec![
+            None,
+            Some(params("zoomin", None, None, 500)),
+            Some(params("fade", None, None, 500)),
+            Some(params("zoomin", None, None, 500)),
+        ];
+        let e = check_effects(&available, &bad).unwrap_err();
+        assert!(e.contains("zoomin") && e.contains("ffmpeg"), "{e}");
+        assert_eq!(e.matches("zoomin").count(), 1, "{e}");
+        // 一覧が空(ffmpeg が xfade を持たない)なら、どの効果も使えない
+        let e = check_effects(&BTreeSet::new(), &ok).unwrap_err();
+        assert!(e.contains("fade") && e.contains("pixelize"), "{e}");
     }
 
     #[test]

@@ -56,6 +56,23 @@ pub struct CutEntry {
     pub start_ms: i64,
     pub end_ms: i64,
     pub visual: Option<Visual>,
+    /// このカットの頭への切替。書かなかったカットは省略(従来と同じ出力)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<TransitionEntry>,
+}
+
+/// カットの頭への切替(`effect` が `"cut"` なら効果なしの切り替え)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionEntry {
+    pub effect: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// `"#rrggbb"`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// `cut` のときは無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -2,6 +2,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::transition::{parse_clause, TransitionSpec};
+
 /// Script2Video の設定(`config.toml`)。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
@@ -418,6 +420,45 @@ pub struct RenderConfig {
     pub speaker_stroke: String,
     pub speaker_stroke_width: f32,
     pub speaker_padding: u32,
+    /// カット間の既定の切替(`"fade 500"` など。未指定・空は None、`"cut"` は Some(Cut))
+    #[serde(deserialize_with = "de_transition", serialize_with = "ser_transition")]
+    pub transition: Option<TransitionSpec>,
+}
+
+/// `[render] transition` の文字列を読む(空は None)。
+fn de_transition<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<TransitionSpec>, D::Error> {
+    let s = Option::<String>::deserialize(d)?;
+    match s.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(t) => parse_clause(t)
+            .map(Some)
+            .map_err(|e| serde::de::Error::custom(format!("render.transition: {e}"))),
+    }
+}
+
+/// 切替の指定を設定ファイルの文字列に戻す。
+fn ser_transition<S: serde::Serializer>(
+    v: &Option<TransitionSpec>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    let text = match v {
+        None => String::new(),
+        Some(TransitionSpec::Cut) => "cut".to_string(),
+        Some(TransitionSpec::Effect(t)) => {
+            let mut parts = vec![t.effect.clone()];
+            if let Some(n) = t.size {
+                parts.push(n.to_string());
+            }
+            if let Some([r, g, b]) = t.color {
+                parts.push(format!("#{r:02x}{g:02x}{b:02x}"));
+            }
+            parts.push(t.duration_ms.to_string());
+            parts.join(" ")
+        }
+    };
+    s.serialize_str(&text)
 }
 
 impl Default for RenderConfig {
@@ -469,6 +510,7 @@ impl Default for RenderConfig {
             speaker_stroke: "#FFFFFF".into(),
             speaker_stroke_width: 2.0,
             speaker_padding: 10,
+            transition: None,
         }
     }
 }
@@ -925,6 +967,45 @@ request_timeout_s = 5
         ] {
             assert!(errs.iter().any(|e| e.contains(key)), "{key}: {errs:?}");
         }
+    }
+
+    #[test]
+    fn render_transition_is_parsed_from_config() {
+        use crate::transition::Transition;
+        let c = Config::from_toml(MINIMAL).unwrap();
+        assert_eq!(c.render.transition, None);
+        let with = |v: &str| {
+            Config::from_toml(&format!(
+                "{MINIMAL}
+[render]
+transition = \"{v}\""
+            ))
+        };
+        assert_eq!(with("").unwrap().render.transition, None);
+        assert_eq!(
+            with("cut").unwrap().render.transition,
+            Some(TransitionSpec::Cut)
+        );
+        assert_eq!(
+            with("fade 500").unwrap().render.transition,
+            Some(TransitionSpec::Effect(Transition {
+                effect: "fade".into(),
+                size: None,
+                color: None,
+                duration_ms: 500
+            }))
+        );
+        let err = with("foo 5").unwrap_err().to_string();
+        assert!(err.contains("render.transition"), "{err}");
+    }
+
+    #[test]
+    fn render_transition_round_trips_through_toml() {
+        let mut c = Config::builtin();
+        c.render.transition = parse_clause("pixelize 24 #ff0000 600").ok();
+        let text = toml::to_string(&c).unwrap();
+        let back = Config::from_toml(&text).unwrap();
+        assert_eq!(back.render.transition, c.render.transition);
     }
 
     #[test]

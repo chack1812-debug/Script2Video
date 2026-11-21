@@ -2,6 +2,8 @@
 
 pub mod ffmpeg;
 pub mod frames;
+pub mod transition;
+pub mod xfade;
 
 pub mod audio_check;
 pub mod probe;

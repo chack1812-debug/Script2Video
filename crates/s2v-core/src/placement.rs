@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::config::RenderStyle;
 use crate::ids::{format_cut_id, format_scene_id, LineId};
 use crate::time::ms_to_samples;
+use crate::transition::TransitionSpec;
 use crate::types::{PauseConfig, Scene, ScriptCommand, ScriptItem, SeAnchor, VisualKind};
 
 /// 台詞が不足した理由(`timeline.json` の `reason`)。
@@ -93,6 +94,8 @@ pub struct PlacedCut {
     /// `#cut` の行の現在位置(サンプル)
     pub at: Option<i64>,
     pub visual: Option<PlacedVisual>,
+    /// このカットの頭への切替。`C01` には `#paragraph` の指定が載る
+    pub transition: Option<TransitionSpec>,
 }
 
 /// ト書き。
@@ -184,7 +187,13 @@ struct OpenScene {
 }
 
 impl OpenScene {
-    fn new(id: u32, name: Option<String>, open_cursor: i64, style: Option<RenderStyle>) -> Self {
+    fn new(
+        id: u32,
+        name: Option<String>,
+        open_cursor: i64,
+        style: Option<RenderStyle>,
+        transition: Option<TransitionSpec>,
+    ) -> Self {
         Self {
             id,
             name,
@@ -196,6 +205,7 @@ impl OpenScene {
                 number: 1,
                 at: None,
                 visual: None,
+                transition,
             }],
             notes: Vec::new(),
         }
@@ -242,8 +252,21 @@ pub fn place(
         match fi.item {
             ScriptItem::Command(cmd) => match cmd {
                 ScriptCommand::Paragraph {
-                    id, name, style, ..
+                    id,
+                    name,
+                    style,
+                    transition,
+                    ..
                 } => {
+                    // 動画全体の最初のカットには、切替先に当たる前のカットが無い
+                    let mut transition = transition.clone();
+                    if transition.is_some() && open.is_none() && closed.is_empty() {
+                        p.warnings.push(
+                            "最初のシーンの transition= は、前のカットが無いので無視します"
+                                .to_string(),
+                        );
+                        transition = None;
+                    }
                     if let Some(s) = open.take() {
                         closed.push(s);
                     }
@@ -255,6 +278,7 @@ pub fn place(
                         name.clone(),
                         cursor,
                         current_style,
+                        transition,
                     ));
                     first_in_scene = true;
                 }
@@ -290,9 +314,9 @@ pub fn place(
                         "#visual が最初の #paragraph より前にあります（無視します）".to_string(),
                     ),
                 },
-                ScriptCommand::Cut { id, .. } => {
+                ScriptCommand::Cut { id, transition, .. } => {
                     if open.is_none() {
-                        open = Some(OpenScene::new(0, None, cursor, current_style));
+                        open = Some(OpenScene::new(0, None, cursor, current_style, None));
                         first_in_scene = true;
                     }
                     let s = open.as_mut().expect("直前で開いている");
@@ -300,11 +324,12 @@ pub fn place(
                         number: id.unwrap_or(0),
                         at: Some(cursor),
                         visual: None,
+                        transition: transition.clone(),
                     });
                 }
                 ScriptCommand::Note { id, text, .. } => {
                     if open.is_none() {
-                        open = Some(OpenScene::new(0, None, cursor, current_style));
+                        open = Some(OpenScene::new(0, None, cursor, current_style, None));
                         first_in_scene = true;
                     }
                     let s = open.as_mut().expect("直前で開いている");
@@ -367,7 +392,7 @@ pub fn place(
                 // ID の無い台詞は検証(validate)で弾かれる
                 let Some(id) = *id else { continue };
                 if open.is_none() {
-                    open = Some(OpenScene::new(0, None, cursor, current_style));
+                    open = Some(OpenScene::new(0, None, cursor, current_style, None));
                     first_in_scene = true;
                 }
                 let (len, missing) = match sources.get(&id) {
@@ -646,6 +671,47 @@ mod tests {
                 Some(RenderStyle::Subtitle),
                 Some(RenderStyle::Bubble)
             ]
+        );
+    }
+
+    fn fade(ms: i64) -> Option<crate::transition::TransitionSpec> {
+        Some(crate::transition::TransitionSpec::Effect(
+            crate::transition::Transition {
+                effect: "fade".into(),
+                size: None,
+                color: None,
+                duration_ms: ms,
+            },
+        ))
+    }
+
+    #[test]
+    fn paragraph_transition_lands_on_c01_and_cut_transition_on_its_cut() {
+        let s = scenes("#paragraph[S01]\n[S01-L001] A:一\n#paragraph[S02] transition=fade 800\n[S02-L001] A:二\n#cut[C02] transition=wipeleft 500\n[S02-L002] A:三\n");
+        let src = present(&[(1, 1, 1000.0), (2, 1, 1000.0), (2, 2, 1000.0)]);
+        let p = place(&flatten(&s), &src, 200);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert_eq!(p.scenes[0].cuts[0].transition, None);
+        assert_eq!(p.scenes[1].cuts[0].transition, fade(800));
+        match &p.scenes[1].cuts[1].transition {
+            Some(crate::transition::TransitionSpec::Effect(t)) => {
+                assert_eq!((t.effect.as_str(), t.duration_ms), ("wipeleft", 500))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn transition_on_the_very_first_cut_is_ignored_with_a_warning() {
+        let s = scenes("#paragraph[S01] transition=fade 800\n[S01-L001] A:一\n#paragraph[S02]\n[S02-L001] A:二\n");
+        let src = present(&[(1, 1, 1000.0), (2, 1, 1000.0)]);
+        let p = place(&flatten(&s), &src, 200);
+        assert_eq!(p.scenes[0].cuts[0].transition, None);
+        assert!(
+            p.warnings.iter().any(|w| w.contains("無視")),
+            "{:?}",
+            p.warnings
         );
     }
 

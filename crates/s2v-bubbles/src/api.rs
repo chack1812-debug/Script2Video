@@ -622,6 +622,7 @@ mod tests {
             start_ms: s,
             end_ms: e,
             visual: None,
+            transition: None,
         }
     }
 
