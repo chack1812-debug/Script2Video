@@ -9,13 +9,14 @@ use anyhow::bail;
 pub const WORK_SUBDIRS: [&str; 3] = ["resampled", "lines", "lines_prefade"];
 
 /// 台本のファイル名にできない、出力側の名前(大文字小文字は区別しない。映像工程設計書 §2.2)。
-pub const RESERVED_NAMES: [&str; 10] = [
+pub const RESERVED_NAMES: [&str; 11] = [
     "full_dialogue.wav",
     "Process.log",
     "output.mp4",
     "output.stale.mp4",
     "output.chapters.txt",
     "output.chapters.txt.tmp",
+    "output.chapters.stale.txt",
     "bubbles.json",
     "bubbles.json.bak",
     ".script2video.lock",
@@ -316,6 +317,7 @@ mod tests {
             "output.chapters.txt",
             "Output.Chapters.TXT",
             "output.chapters.txt.tmp",
+            "output.chapters.stale.txt",
         ] {
             assert!(
                 check_layout(&t.path().join(n), None, t.path()).is_err(),

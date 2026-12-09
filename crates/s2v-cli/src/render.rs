@@ -720,6 +720,15 @@ fn commit_output(
         }
         return Err(msg);
     }
+    // チャプターが無い新しい動画の隣に、古いタイムスタンプを残さない。失敗しても render は成功のまま
+    if chapters.is_none() {
+        if let Some(dir) = out.parent() {
+            let old_txt = dir.join("output.chapters.txt");
+            if old_txt.is_file() {
+                let _ = std::fs::rename(&old_txt, dir.join("output.chapters.stale.txt"));
+            }
+        }
+    }
     Ok(RenderEnd::Written)
 }
 

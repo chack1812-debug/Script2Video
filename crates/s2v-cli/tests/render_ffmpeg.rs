@@ -2043,14 +2043,16 @@ mod chapters {
     }
 
     #[test]
-    fn script_without_chapters_leaves_an_old_chapters_txt_alone() {
+    fn script_without_chapters_sets_an_old_chapters_txt_aside() {
         if skip() {
             return;
         }
         let p = project(super::SIMPLE, &[("S01.png", Asset::Png(RED))], 30, "");
         fs::write(txt(&p), "古い").unwrap();
         assert_eq!(p.render(), Outcome::Ok, "{}", p.log());
-        assert_eq!(fs::read_to_string(txt(&p)).unwrap(), "古い");
+        assert!(!txt(&p).exists());
+        let stale = txt(&p).with_file_name("output.chapters.stale.txt");
+        assert_eq!(fs::read_to_string(stale).unwrap(), "古い");
     }
 
     #[test]

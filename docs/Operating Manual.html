@@ -243,7 +243,7 @@ script2video --help</code></pre>
 ├─ work/                  中間ファイル(消してよい)
 └─ Process.log            処理の記録・警告・エラー</code></pre>
 <ul>
-<li>台本のファイル名に、予約名(<code>full_dialogue.wav</code>・<code>Process.log</code>・<code>output.mp4</code>・<code>output.stale.mp4</code>・<code>output.chapters.txt</code>・<code>output.chapters.txt.tmp</code>・<code>bubbles.json</code>・<code>bubbles.json.bak</code>・<code>.script2video.lock</code>・<code>prompts</code>)は使えません(大文字小文字を区別しません)。</li>
+<li>台本のファイル名に、予約名(<code>full_dialogue.wav</code>・<code>Process.log</code>・<code>output.mp4</code>・<code>output.stale.mp4</code>・<code>output.chapters.txt</code>・<code>output.chapters.txt.tmp</code>・<code>output.chapters.stale.txt</code>・<code>bubbles.json</code>・<code>bubbles.json.bak</code>・<code>.script2video.lock</code>・<code>prompts</code>)は使えません(大文字小文字を区別しません)。</li>
 <li><code>work/</code>・<code>tracks/</code>・<code>timeline/</code>・<code>voices/</code>・<code>prompts/</code> をリンク(シンボリックリンク・ジャンクション)や台本フォルダの外にしないでください。どのコマンドも何も消さずに止まります。</li>
 <li>同じ台本フォルダで 2 つのコマンドを同時に動かすと、後から始めた方が「別の script2video が実行中」で止まります(<code>.script2video.lock</code> による排他)。</li>
 </ul>
@@ -571,7 +571,7 @@ script2video bubbles 第1話.txt --port 8765 --no-open</code></pre>
 <li>1 時間以上は <code>h:mm:ss</code>、それ未満は <code>m:ss</code> で、秒未満は切り捨てです。<strong>内容をそのまま YouTube の動画の説明欄に貼ります。</strong>文字コードは UTF-8(BOM なし)、改行は LF です。題名の中の改行は空白にします(1 チャプターは必ず 1 行)。</li>
 <li>チャプターの時刻は音声のミリ秒(切り捨て)で決め、コマ単位には揃えません(動画上のずれは 1 コマ未満です)。</li>
 <li>mp4 のチャプターは必ず 0 から始まります。最初の <code>#chapter</code> が 0:00 より後にあるとき、<code>output.mp4</code> に埋め込んだ 1 つ目のチャプターは 0:00 から始まり、<code>output.chapters.txt</code> には台本どおりの時刻を書きます(YouTube はどのみち先頭が 0:00 である必要があり、警告が出ます)。</li>
-<li>チャプターが一つも無いときは <code>output.chapters.txt</code> を書きません(前回のファイルがあってもそのまま残ります)。</li>
+<li>チャプターが一つも無いときは <code>output.chapters.txt</code> を書きません。前回の <code>output.chapters.txt</code> があれば、古いタイムスタンプを貼り間違えないよう <code>output.chapters.stale.txt</code> に改名します(同名の古いファイルは上書き)。</li>
 <li>YouTube がチャプターとして認識する条件は、先頭が <code>0:00</code>・3 つ以上・どれも 10 秒以上です。満たさないときは警告します(エラーではありませんが、ほかの <code>render</code> の警告と同じく終了コードは 1 です)。先頭が 0:00 でなくても自動では直しません。</li>
 <li>動画の長さ以降のチャプターは警告して無視します。同じ開始時刻(ミリ秒)のチャプターは、最初のものだけ残して警告します(<code>chapter_auto</code> では、後のシーンを残し、長さ 0 で動画に出ない前のシーンを無視して警告します)。</li>
 <li><code>output.mp4</code> と <code>output.chapters.txt</code> は同じ段で置き換え、<code>render</code> が失敗したときはどちらも変えません。置き換えの 2 つの名前変更の間にプロセスの強制終了や停電が起きるごくまれな場合に限り、<code>output.chapters.txt</code> だけが新しくなることがあります。</li>
