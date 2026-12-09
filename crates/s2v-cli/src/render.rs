@@ -14,13 +14,17 @@ use s2v_render::bubbles::Placed;
 use s2v_render::draw::Overlay;
 use s2v_render::font::FontFace;
 use s2v_render::scene::{compose, draw_item, Item, Placement, SubtitleIssue, SubtitleProblem};
+use s2v_timeline::chapters::{ffmetadata, resolve_chapters, youtube_text, youtube_warnings};
 use s2v_timeline::{CutEntry, Timeline};
 use s2v_video::audio_check::{check_audio, check_av_length, decode_args, f32le, is_silent};
 use s2v_video::ffmpeg::{
     concat_args, concat_list, cut_args, mux_args, window_args, Background, EncodeSettings, Fit,
 };
 use s2v_video::frames::{overlay_list, total_frames, CutPlan};
-use s2v_video::probe::{check_cut, check_cuts_consistent, check_output, probe_args};
+use s2v_video::probe::{
+    chapters_probe_args, check_chapters, check_cut, check_cuts_consistent, check_output,
+    probe_args, without_chapter_track,
+};
 use s2v_video::transition::{plan_segments, window_intervals, Segment, TransitionParams};
 use s2v_video::xfade::{parse_xfade_effects, transition_args, TransitionInput};
 
@@ -334,6 +338,15 @@ fn render_main(
         ..
     } = prepare(&args.script, cfg, dir, MissingAssets::Error, log)?;
 
+    // チャプター: 台本の #chapter(無ければ chapter_auto でシーンごと)。問題は警告だけ
+    let (chapters, chapter_warnings) = resolve_chapters(&tl, cfg.chapter_auto);
+    for w in chapter_warnings
+        .iter()
+        .chain(&youtube_warnings(&chapters, tl.duration_ms))
+    {
+        log.warn(w);
+    }
+
     // 字幕の問題があれば、作業フォルダに触る前に全件を書いて止める
     if !subtitle_issues.is_empty() {
         for i in &subtitle_issues {
@@ -553,6 +566,12 @@ fn render_main(
         .map_err(|e| format!("concat.txt を書けません: {e}"))?;
     run_checked(&ffmpeg, &concat_args("concat.txt", "video.mp4"), &seg)?;
     let wav = dir.join("full_dialogue.wav");
+    let chapters_meta = if chapters.is_empty() {
+        None
+    } else {
+        write_list(CHAPTERS_META, ffmetadata(&chapters, tl.duration_ms))?;
+        Some(CHAPTERS_META)
+    };
     run_checked(
         &ffmpeg,
         &mux_args(
@@ -560,13 +579,25 @@ fn render_main(
             &abs(&wav),
             "output.tmp.mp4",
             &cfg.audio_bitrate,
+            chapters_meta,
         ),
         &seg,
     )?;
 
-    // 12. 出力の検証
-    let out_probe = probe_file(&ffprobe, &probe_args("output.tmp.mp4"), &seg)?;
+    // 12. 出力の検証(チャプターがあれば、増えるチャプター用のトラックを除いて調べる)
+    let mut out_probe = probe_file(&ffprobe, &probe_args("output.tmp.mp4"), &seg)?;
+    if !chapters.is_empty() {
+        out_probe = without_chapter_track(&out_probe);
+    }
     let mut errs = check_output(&out_probe, cfg.width, cfg.height, cfg.fps, total);
+    if !chapters.is_empty() {
+        let json = run_checked(&ffprobe, &chapters_probe_args("output.tmp.mp4"), &seg)?;
+        let expected: Vec<(i64, String)> = chapters
+            .iter()
+            .map(|c| (c.start_ms, c.title.clone()))
+            .collect();
+        errs.extend(check_chapters(&String::from_utf8_lossy(&json), &expected));
+    }
     let decoded = f32le(&run_checked(&ffmpeg, &decode_args("output.tmp.mp4"), &seg)?);
     let reference: Vec<f32> = read_stereo_48k(&wav)
         .map_err(|e| format!("full_dialogue.wav を読めません: {e:#}"))?
@@ -582,11 +613,21 @@ fn render_main(
         return Err(format!("出力の検証に失敗しました\n{}", errs.join("\n")));
     }
 
-    // 13. 置き換え
+    // 13. 置き換え(チャプターがあれば output.chapters.txt を一時ファイルに書いてから、mp4 と一緒に)
+    let chapters_txt = if chapters.is_empty() {
+        None
+    } else {
+        Some(stage_chapters_txt(
+            dir,
+            &youtube_text(&chapters),
+            chapters.len(),
+        )?)
+    };
     commit_output(
         log,
         &seg.join("output.tmp.mp4"),
         &dir.join("output.mp4"),
+        chapters_txt.as_ref(),
         &format!(
             "output.mp4 を書き出しました({total} コマ、{:.2} 秒)",
             total as f64 / f64::from(cfg.fps)
@@ -594,18 +635,91 @@ fn render_main(
     )
 }
 
+/// 多重化に渡す ffmetadata(seg の中)。
+const CHAPTERS_META: &str = "chapters.ffmeta";
+
+/// output.chapters.txt の置き換えの準備ができたもの。
+struct ChaptersCommit {
+    /// 書き終えた一時ファイル(出力フォルダの output.chapters.txt.tmp)
+    tmp: PathBuf,
+    /// output.chapters.txt
+    out: PathBuf,
+    /// 置き換え前の output.chapters.txt の内容(無ければ None)。mp4 の置き換えに失敗したら戻す
+    old: Option<Vec<u8>>,
+    /// チャプターの数(ログ用)
+    count: usize,
+}
+
+/// output.chapters.txt の新しい内容を出力フォルダの一時ファイルに書き、今の内容を控える。
+fn stage_chapters_txt(dir: &Path, text: &str, count: usize) -> Result<ChaptersCommit, String> {
+    let out = dir.join("output.chapters.txt");
+    let tmp = dir.join("output.chapters.txt.tmp");
+    let old = match std::fs::read(&out) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{} を読めません: {e}", out.display())),
+    };
+    std::fs::write(&tmp, text).map_err(|e| format!("{} を書けません: {e}", tmp.display()))?;
+    Ok(ChaptersCommit {
+        tmp,
+        out,
+        old,
+        count,
+    })
+}
+
 /// 成功の記録を先に書き、ログに書けていることを確かめてから output.mp4 へ置き換える。
 /// 置き換えの後には失敗しうる処理を何も置かない(置き換え後に失敗扱いにならない)。
+/// `chapters` があれば、mp4 の直前に output.chapters.txt を置き換える。mp4 の置き換えに失敗したら、
+/// output.chapters.txt を元の内容に戻す(元が無ければ消す)。
 fn commit_output(
     log: &mut ProcLog,
     tmp: &Path,
     out: &Path,
+    chapters: Option<&ChaptersCommit>,
     success_msg: &str,
 ) -> Result<RenderEnd, String> {
     log.info(success_msg);
-    log.check().map_err(|e| format!("{e:#}"))?;
-    std::fs::rename(tmp, out)
-        .map_err(|e| format!("output.mp4 に置き換えられません: {}: {e}", out.display()))?;
+    if let Some(c) = chapters {
+        log.info(format!(
+            "チャプター {} 個を output.mp4 に埋め込み、output.chapters.txt を書き出しました",
+            c.count
+        ));
+    }
+    let discard_tmp = || {
+        if let Some(c) = chapters {
+            let _ = std::fs::remove_file(&c.tmp);
+        }
+    };
+    if let Err(e) = log.check() {
+        discard_tmp();
+        return Err(format!("{e:#}"));
+    }
+    if let Some(c) = chapters {
+        if let Err(e) = std::fs::rename(&c.tmp, &c.out) {
+            discard_tmp();
+            return Err(format!(
+                "output.chapters.txt に置き換えられません: {}: {e}",
+                c.out.display()
+            ));
+        }
+    }
+    if let Err(e) = std::fs::rename(tmp, out) {
+        let mut msg = format!("output.mp4 に置き換えられません: {}: {e}", out.display());
+        if let Some(c) = chapters {
+            let restored = match &c.old {
+                Some(b) => std::fs::write(&c.out, b),
+                None => std::fs::remove_file(&c.out),
+            };
+            if let Err(e2) = restored {
+                msg.push_str(&format!(
+                    "\noutput.chapters.txt を元に戻せませんでした(新しい内容のままです): {}: {e2}",
+                    c.out.display()
+                ));
+            }
+        }
+        return Err(msg);
+    }
     Ok(RenderEnd::Written)
 }
 
@@ -838,7 +952,7 @@ mod tests {
         std::fs::write(&tmp, "new").unwrap();
         std::fs::write(&out, "old").unwrap();
         let mut log = ProcLog::from_writer(Box::new(FailingWriter));
-        let e = commit_output(&mut log, &tmp, &out, "ok").unwrap_err();
+        let e = commit_output(&mut log, &tmp, &out, None, "ok").unwrap_err();
         assert!(e.contains("Process.log"), "{e}");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
         assert!(tmp.exists());
@@ -851,11 +965,99 @@ mod tests {
         std::fs::write(&tmp, "new").unwrap();
         std::fs::write(&out, "old").unwrap();
         let mut log = ProcLog::from_writer(Box::new(Vec::<u8>::new()));
-        commit_output(&mut log, &tmp, &out, "ok").unwrap();
+        commit_output(&mut log, &tmp, &out, None, "ok").unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
         // 置き換え元が無ければ Err
-        let e = commit_output(&mut log, &tmp, &out, "ok").unwrap_err();
+        let e = commit_output(&mut log, &tmp, &out, None, "ok").unwrap_err();
         assert!(e.contains("置き換えられません"), "{e}");
+    }
+
+    /// 出力フォルダ d に output.mp4("old")と一時の mp4("new")を置き、
+    /// output.chapters.txt を `old_txt`(None なら置かない)にして、新しいチャプターの一時ファイルを用意する。
+    fn chapter_fixture(
+        d: &Path,
+        old_txt: Option<&str>,
+    ) -> (PathBuf, PathBuf, PathBuf, ChaptersCommit) {
+        let (tmp, out) = (d.join("t.mp4"), d.join("output.mp4"));
+        std::fs::write(&tmp, "new").unwrap();
+        std::fs::write(&out, "old").unwrap();
+        let txt = d.join("output.chapters.txt");
+        if let Some(t) = old_txt {
+            std::fs::write(&txt, t).unwrap();
+        }
+        let c = stage_chapters_txt(d, "0:00 新\n", 1).unwrap();
+        (tmp, out, txt, c)
+    }
+
+    #[test]
+    fn stage_chapters_txt_writes_a_temp_file_and_keeps_the_old_content() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, _, txt, c) = chapter_fixture(d.path(), Some("0:00 旧\n"));
+        assert_eq!(c.tmp, d.path().join("output.chapters.txt.tmp"));
+        assert_eq!(c.out, txt);
+        assert_eq!(std::fs::read_to_string(&c.tmp).unwrap(), "0:00 新\n");
+        assert_eq!(c.old.as_deref(), Some("0:00 旧\n".as_bytes()));
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "0:00 旧\n");
+        let d2 = tempfile::tempdir().unwrap();
+        let (_, _, _, c2) = chapter_fixture(d2.path(), None);
+        assert_eq!(c2.old, None);
+    }
+
+    #[test]
+    fn commit_output_replaces_the_chapters_txt_with_the_mp4() {
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, out, txt, c) = chapter_fixture(d.path(), Some("0:00 旧\n"));
+        let buf = std::sync::Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut log = ProcLog::from_writer(Box::new(SharedWriter(buf.clone())));
+        commit_output(&mut log, &tmp, &out, Some(&c), "ok").unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "0:00 新\n");
+        assert!(!c.tmp.exists());
+        let text = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(
+            text.contains("チャプター 1 個") && text.contains("output.chapters.txt"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn commit_output_keeps_both_when_the_log_cannot_be_written() {
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, out, txt, c) = chapter_fixture(d.path(), Some("0:00 旧\n"));
+        let mut log = ProcLog::from_writer(Box::new(FailingWriter));
+        commit_output(&mut log, &tmp, &out, Some(&c), "ok").unwrap_err();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "0:00 旧\n");
+    }
+
+    #[test]
+    fn commit_output_restores_the_chapters_txt_when_the_mp4_cannot_be_replaced() {
+        // 置き換え元の mp4 が無い → mp4 の置き換えに失敗。txt は元の内容に戻す
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, out, txt, c) = chapter_fixture(d.path(), Some("0:00 旧\n"));
+        std::fs::remove_file(&tmp).unwrap();
+        let mut log = ProcLog::from_writer(Box::new(Vec::<u8>::new()));
+        let e = commit_output(&mut log, &tmp, &out, Some(&c), "ok").unwrap_err();
+        assert!(e.contains("置き換えられません"), "{e}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "0:00 旧\n");
+        // 元の txt が無かったなら、書いた txt を消す
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, out, txt, c) = chapter_fixture(d.path(), None);
+        std::fs::remove_file(&tmp).unwrap();
+        commit_output(&mut log, &tmp, &out, Some(&c), "ok").unwrap_err();
+        assert!(!txt.exists());
+    }
+
+    struct SharedWriter(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for SharedWriter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]

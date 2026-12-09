@@ -276,6 +276,90 @@ pub fn check_output(
     errs
 }
 
+/// チャプターの検査用の ffprobe の引数。
+pub fn chapters_probe_args(file: &str) -> Vec<String> {
+    let mut a: Vec<String> = ["-v", "error"].iter().map(|s| s.to_string()).collect();
+    a.extend(PROTOCOL_WHITELIST.iter().map(|s| s.to_string()));
+    a.extend(
+        ["-show_chapters", "-of", "json", file]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    a
+}
+
+/// ffprobe の 1 チャプター(使う項目だけ)。
+#[derive(Debug, Deserialize)]
+struct ProbeChapter {
+    time_base: String,
+    start: i64,
+    #[serde(default)]
+    tags: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeChapters {
+    chapters: Vec<ProbeChapter>,
+}
+
+/// `num/den` の time base で表した時刻を ms に直す(四捨五入)。
+fn to_ms(t: i64, time_base: &str) -> Option<i64> {
+    let (n, d) = time_base.split_once('/')?;
+    let (n, d): (i128, i128) = (n.parse().ok()?, d.parse().ok()?);
+    if d <= 0 {
+        return None;
+    }
+    let x = i128::from(t) * n * 1000;
+    i64::try_from((2 * x + d).div_euclid(2 * d)).ok()
+}
+
+/// `ffprobe -show_chapters -of json` の出力が、期待するチャプター((開始 ms, 題名) の並び)と
+/// 個数・開始時刻・題名で一致するかを確かめる。違いがあればエラー文を返す。
+pub fn check_chapters(probe_json: &str, expected: &[(i64, String)]) -> Vec<String> {
+    let got: ProbeChapters = match serde_json::from_str(probe_json) {
+        Ok(v) => v,
+        Err(e) => return vec![format!("ffprobe のチャプターの出力を読めません: {e}")],
+    };
+    if got.chapters.len() != expected.len() {
+        return vec![format!(
+            "チャプターの数が {} ではありません: {}",
+            expected.len(),
+            got.chapters.len()
+        )];
+    }
+    let mut errs = Vec::new();
+    for (k, (c, (start_ms, title))) in got.chapters.iter().zip(expected).enumerate() {
+        let no = k + 1;
+        let got_ms = to_ms(c.start, &c.time_base);
+        if got_ms != Some(*start_ms) {
+            errs.push(format!(
+                "チャプター {no} の開始が {start_ms} ms ではありません: {} ({})",
+                c.start, c.time_base
+            ));
+        }
+        let got_title = c.tags.get("title").map(String::as_str);
+        if got_title != Some(title.as_str()) {
+            errs.push(format!(
+                "チャプター {no} の題名が「{title}」ではありません: {got_title:?}"
+            ));
+        }
+    }
+    errs
+}
+
+/// チャプターを埋め込んだ mp4 には、チャプター用の data ストリーム(QuickTime のテキストトラック)が
+/// 1 本増える。それがちょうど 1 本なら除いた Probe を返す(`check_output` に渡す用)。
+/// 1 本でなければそのまま返し、本数の誤りは `check_output` が報告する。
+pub fn without_chapter_track(p: &Probe) -> Probe {
+    let is_data = |s: &Stream| s.codec_type.as_deref() == Some("data");
+    if p.streams.iter().filter(|s| is_data(s)).count() != 1 {
+        return p.clone();
+    }
+    Probe {
+        streams: p.streams.iter().filter(|s| !is_data(s)).cloned().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,8 +493,87 @@ mod tests {
         .is_empty());
     }
 
+    const CHAPTERS_JSON: &str = r#"{"chapters":[
+        {"id":0,"time_base":"1/1000","start":0,"start_time":"0.000000","end":12345,"end_time":"12.345000","tags":{"title":"港の=朝"}},
+        {"id":1,"time_base":"1/1000","start":12345,"start_time":"12.345000","end":30000,"end_time":"30.000000","tags":{"title":"B"}}]}"#;
+
+    fn expected_chapters() -> Vec<(i64, String)> {
+        vec![(0, "港の=朝".to_string()), (12_345, "B".to_string())]
+    }
+
+    #[test]
+    fn chapters_that_match_pass() {
+        assert!(check_chapters(CHAPTERS_JSON, &expected_chapters()).is_empty());
+        // time base が 1/1000 以外でも ms に直して比べる
+        let tb = CHAPTERS_JSON.replace(
+            "\"1/1000\",\"start\":12345",
+            "\"1/90000\",\"start\":1111050",
+        );
+        assert!(
+            check_chapters(&tb, &expected_chapters()).is_empty(),
+            "{:?}",
+            check_chapters(&tb, &expected_chapters())
+        );
+    }
+
+    #[test]
+    fn chapter_mismatches_are_reported() {
+        let e = check_chapters(
+            &CHAPTERS_JSON.replace("\"B\"", "\"C\""),
+            &expected_chapters(),
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("題名") && e[0].contains('C'), "{e:?}");
+        let e = check_chapters(
+            &CHAPTERS_JSON.replace("\"start\":12345", "\"start\":12346"),
+            &expected_chapters(),
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("開始"), "{e:?}");
+        let e = check_chapters(CHAPTERS_JSON, &expected_chapters()[..1]);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("数"), "{e:?}");
+        let e = check_chapters(r#"{}"#, &expected_chapters());
+        assert_eq!(e.len(), 1, "{e:?}");
+        let e = check_chapters("{", &expected_chapters());
+        assert_eq!(e.len(), 1, "{e:?}");
+    }
+
+    #[test]
+    fn chapter_track_is_removed_only_when_it_is_the_single_data_stream() {
+        let three =
+            r#"{"streams":[{"codec_type":"video"},{"codec_type":"audio"},{"codec_type":"data"}]}"#;
+        let p = without_chapter_track(&parse_probe(three).unwrap());
+        assert_eq!(p.streams.len(), 2);
+        assert!(p
+            .streams
+            .iter()
+            .all(|s| s.codec_type.as_deref() != Some("data")));
+        // data が 2 本ならそのまま(check_output が本数の誤りとして報告する)
+        let four = three.replace("]}", ",{\"codec_type\":\"data\"}]}");
+        assert_eq!(
+            without_chapter_track(&parse_probe(&four).unwrap())
+                .streams
+                .len(),
+            4
+        );
+    }
+
     #[test]
     fn args() {
+        assert_eq!(
+            chapters_probe_args("output.tmp.mp4"),
+            vec![
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-show_chapters",
+                "-of",
+                "json",
+                "output.tmp.mp4"
+            ]
+        );
         assert_eq!(
             probe_args("cut_0001.mp4"),
             vec![

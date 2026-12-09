@@ -1895,3 +1895,153 @@ mod render_transitions {
         assert_total_frames(&p);
     }
 }
+
+/// チャプター(#chapter・chapter_auto): output.mp4 への埋め込みと output.chapters.txt。
+mod chapters {
+    use super::{ffprobe_json, project, skip, streams, Asset, Outcome, Project, RED};
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// `#chapter` 2 つ(台詞 1 つ目と 2 つ目の前)の台本。
+    const TWO_CHAPTERS: &str = "#paragraph[S01] 朝\n#visual (image) 朝の居間。\n#chapter 始まり\n[S01-L001] A:おはよう。\n#chapter 港の=朝\n[S01-L002] A:おはよう。\n";
+
+    fn txt(p: &Project) -> PathBuf {
+        p.dir.join("output.chapters.txt")
+    }
+
+    /// ffprobe で読んだ output.mp4 のチャプター((開始 ms, 題名) の並び)。
+    fn probed_chapters(p: &Project) -> Vec<(i64, String)> {
+        let v = ffprobe_json(&p.dir, &["-show_chapters", "output.mp4"]);
+        v["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                assert_eq!(c["time_base"], "1/1000", "{c}");
+                (
+                    c["start"].as_i64().unwrap(),
+                    c["tags"]["title"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn m_ss(ms: i64) -> String {
+        format!("{}:{:02}", ms / 60_000, ms / 1000 % 60)
+    }
+
+    #[test]
+    fn two_chapters_are_embedded_and_written_as_text() {
+        if skip() {
+            return;
+        }
+        let p = project(TWO_CHAPTERS, &[("S01.png", Asset::Png(RED))], 30, "");
+        // チャプターが 3 つ未満なので YouTube の警告が出る(終了コード 1)
+        assert_eq!(p.render(), Outcome::Warnings, "{}", p.log());
+        let tl = p.timeline();
+        assert_eq!(tl.chapters.len(), 2);
+        let (a, b) = (&tl.chapters[0], &tl.chapters[1]);
+        assert!(a.start_ms < b.start_ms, "{:?}", tl.chapters);
+        assert_eq!(
+            probed_chapters(&p),
+            vec![
+                (a.start_ms, "始まり".to_string()),
+                (b.start_ms, "港の=朝".to_string())
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(txt(&p)).unwrap(),
+            format!(
+                "{} 始まり\n{} 港の=朝\n",
+                m_ss(a.start_ms),
+                m_ss(b.start_ms)
+            )
+        );
+        assert!(!p.dir.join("output.chapters.txt.tmp").exists());
+        let log = p.log();
+        assert!(log.contains("3 つ以上"), "{log}");
+        assert!(
+            log.contains("チャプター 2 個") && log.contains("output.chapters.txt"),
+            "{log}"
+        );
+        // 映像・音声は今までどおり(チャプター用の data ストリームが 1 本増えるだけ)
+        let s = streams(&p.output());
+        assert_eq!(
+            s.iter()
+                .filter(|s| s["codec_type"] == "video" || s["codec_type"] == "audio")
+                .count(),
+            2,
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn script_without_chapters_writes_no_chapters() {
+        if skip() {
+            return;
+        }
+        let p = project(super::SIMPLE, &[("S01.png", Asset::Png(RED))], 30, "");
+        assert_eq!(p.render(), Outcome::Ok, "{}", p.log());
+        assert!(!txt(&p).exists());
+        assert!(probed_chapters(&p).is_empty());
+        assert_eq!(streams(&p.output()).len(), 2);
+        assert!(!p.log().contains("チャプター"), "{}", p.log());
+    }
+
+    #[test]
+    fn script_without_chapters_leaves_an_old_chapters_txt_alone() {
+        if skip() {
+            return;
+        }
+        let p = project(super::SIMPLE, &[("S01.png", Asset::Png(RED))], 30, "");
+        fs::write(txt(&p), "古い").unwrap();
+        assert_eq!(p.render(), Outcome::Ok, "{}", p.log());
+        assert_eq!(fs::read_to_string(txt(&p)).unwrap(), "古い");
+    }
+
+    #[test]
+    fn chapter_auto_makes_one_chapter_per_paragraph() {
+        if skip() {
+            return;
+        }
+        let p = project(
+            super::SIMPLE,
+            &[("S01.png", Asset::Png(RED))],
+            30,
+            "chapter_auto = true",
+        );
+        p.render_ok();
+        assert_eq!(fs::read_to_string(txt(&p)).unwrap(), "0:00 朝\n");
+        assert_eq!(probed_chapters(&p), vec![(0, "朝".to_string())]);
+    }
+
+    #[test]
+    fn failed_render_keeps_previous_mp4_and_chapters_txt() {
+        if skip() {
+            return;
+        }
+        // 素材が無い → 失敗
+        let p = project(TWO_CHAPTERS, &[], 30, "");
+        fs::write(p.output(), b"old").unwrap();
+        fs::write(txt(&p), "古い").unwrap();
+        assert_eq!(p.render(), Outcome::Failed);
+        assert_eq!(fs::read(p.output()).unwrap(), b"old");
+        assert_eq!(fs::read_to_string(txt(&p)).unwrap(), "古い");
+        assert!(!p.dir.join("output.chapters.txt.tmp").exists());
+    }
+
+    #[test]
+    fn failed_mp4_replacement_restores_the_chapters_txt() {
+        if skip() {
+            return;
+        }
+        // output.mp4 がフォルダ → 検証は通るが、最後の mp4 の置き換えに失敗する
+        let p = project(TWO_CHAPTERS, &[("S01.png", Asset::Png(RED))], 30, "");
+        fs::create_dir(p.output()).unwrap();
+        fs::write(txt(&p), "古い").unwrap();
+        assert_eq!(p.render(), Outcome::Failed, "{}", p.log());
+        assert!(p.output().is_dir());
+        assert_eq!(fs::read_to_string(txt(&p)).unwrap(), "古い");
+        assert!(p.log().contains("置き換えられません"), "{}", p.log());
+    }
+}

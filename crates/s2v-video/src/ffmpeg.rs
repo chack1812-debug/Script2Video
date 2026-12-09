@@ -336,18 +336,28 @@ pub fn concat_args(list: &str, out: &str) -> Vec<String> {
     a
 }
 
-/// 映像と音声を多重化する引数。
-pub fn mux_args(video: &str, wav: &str, out: &str, audio_bitrate: &str) -> Vec<String> {
+/// 映像と音声を多重化する引数。`chapters_meta`(ffmetadata のファイル)があれば 3 つ目の入力にし、
+/// そのメタデータとチャプターを出力に写す。None のときはチャプターを扱わない(従来どおりの引数)。
+pub fn mux_args(
+    video: &str,
+    wav: &str,
+    out: &str,
+    audio_bitrate: &str,
+    chapters_meta: Option<&str>,
+) -> Vec<String> {
     let mut a = base_args();
-    for input in [video, wav] {
+    for input in [Some(video), Some(wav), chapters_meta]
+        .into_iter()
+        .flatten()
+    {
         a.extend(strs(&PROTOCOL_WHITELIST));
         a.extend(strs(&["-i", input]));
     }
+    a.extend(strs(&["-map", "0:v", "-map", "1:a"]));
+    if chapters_meta.is_some() {
+        a.extend(strs(&["-map_metadata", "2", "-map_chapters", "2"]));
+    }
     a.extend(strs(&[
-        "-map",
-        "0:v",
-        "-map",
-        "1:a",
         "-c:v",
         "copy",
         "-c:a",
@@ -630,8 +640,22 @@ mod tests {
             "D:/台本/full_dialogue.wav",
             "output.tmp.mp4",
             "192k",
+            None,
         );
         assert_eq!(m.join(" "), "-nostdin -hide_banner -n -protocol_whitelist file -i video.mp4 -protocol_whitelist file -i D:/台本/full_dialogue.wav -map 0:v -map 1:a -c:v copy -c:a aac -profile:a aac_low -b:a 192k -ar 48000 -ac 2 -movflags +faststart output.tmp.mp4");
+    }
+
+    #[test]
+    fn mux_args_with_chapters_adds_the_ffmetadata_as_third_input() {
+        let m = mux_args(
+            "video.mp4",
+            "D:/台本/full_dialogue.wav",
+            "output.tmp.mp4",
+            "192k",
+            Some("chapters.ffmeta"),
+        );
+        assert_eq!(m.join(" "), "-nostdin -hide_banner -n -protocol_whitelist file -i video.mp4 -protocol_whitelist file -i D:/台本/full_dialogue.wav -protocol_whitelist file -i chapters.ffmeta -map 0:v -map 1:a -map_metadata 2 -map_chapters 2 -c:v copy -c:a aac -profile:a aac_low -b:a 192k -ar 48000 -ac 2 -movflags +faststart output.tmp.mp4");
+        assert_eq!(m.iter().filter(|a| *a == "-i").count(), 3);
     }
 
     #[test]
@@ -655,7 +679,14 @@ mod tests {
             .map(|bg| cut_args(bg, "ovl.txt", 60, "cut.mp4", &s()))
             .collect();
         all.push(concat_args("concat.txt", "video.mp4"));
-        all.push(mux_args("video.mp4", "a.wav", "out.mp4", "192k"));
+        all.push(mux_args("video.mp4", "a.wav", "out.mp4", "192k", None));
+        all.push(mux_args(
+            "video.mp4",
+            "a.wav",
+            "out.mp4",
+            "192k",
+            Some("c.ffmeta"),
+        ));
         for args in all {
             let ii: Vec<usize> = args
                 .iter()
