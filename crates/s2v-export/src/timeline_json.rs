@@ -10,8 +10,8 @@ use s2v_core::placement::{MissingReason, PlacedEvent, Placement};
 use s2v_core::time::{ceil_ms, floor_ms};
 use s2v_core::visual_timeline::SceneSpans;
 use s2v_timeline::{
-    CastEntry, CutEntry, EventEntry, LineEntry, Normalize, NoteEntry, SceneEntry, TakeEntry,
-    Timeline, TransitionEntry, Trim, Visual,
+    CastEntry, ChapterEntry, CutEntry, EventEntry, LineEntry, Normalize, NoteEntry, SceneEntry,
+    TakeEntry, Timeline, TransitionEntry, Trim, Visual,
 };
 
 #[derive(Debug, Clone)]
@@ -244,6 +244,17 @@ pub fn build_timeline(input: &TimelineInput<'_>) -> anyhow::Result<Timeline> {
         })
         .collect();
 
+    let mut chapters: Vec<ChapterEntry> = input
+        .visuals
+        .iter()
+        .flat_map(|v| &v.chapters)
+        .map(|c| ChapterEntry {
+            title: c.title.clone(),
+            start_ms: c.start_ms,
+        })
+        .collect();
+    chapters.sort_by_key(|c| c.start_ms);
+
     let t = Timeline {
         schema_version: s2v_timeline::SCHEMA_VERSION,
         script: input.script.clone(),
@@ -284,6 +295,7 @@ pub fn build_timeline(input: &TimelineInput<'_>) -> anyhow::Result<Timeline> {
             .collect(),
         lines,
         events: event_docs,
+        chapters,
     };
     if let Err(errs) = t.validate() {
         anyhow::bail!(
@@ -704,6 +716,35 @@ mod tests {
             serde_json::json!({"effect":"cut"})
         );
         assert!(v["scenes"][0]["cuts"][0].get("transition").is_none());
+    }
+
+    #[test]
+    fn chapters_are_exported_only_when_written() {
+        use s2v_core::placement::PlacedChapter;
+        let audio = sample_audio();
+        let placement = sample_placement();
+        let (visuals, _) = layout_visuals(&placement.scenes, ceil_ms(216_001));
+        let v = timeline_value(&sample_input(&placement, &audio, &visuals)).unwrap();
+        assert!(v.get("chapters").is_none());
+
+        let mut placement = sample_placement();
+        placement.scenes[0].chapters = vec![PlacedChapter {
+            at: 0,
+            title: "はじまり".into(),
+        }];
+        placement.scenes[1].chapters = vec![PlacedChapter {
+            at: 150_000,
+            title: "つづき".into(),
+        }];
+        let (visuals, _) = layout_visuals(&placement.scenes, ceil_ms(216_001));
+        let v = timeline_value(&sample_input(&placement, &audio, &visuals)).unwrap();
+        assert_eq!(
+            v["chapters"],
+            serde_json::json!([
+                {"title":"はじまり","start_ms":0},
+                {"title":"つづき","start_ms":3125}
+            ])
+        );
     }
 
     #[test]

@@ -333,6 +333,23 @@ pub(crate) fn check(t: &Timeline) -> Vec<String> {
             }
         }
     }
+    // チャプター(終端ちょうどは許す。落とすのは警告の仕事)
+    let mut prev_chapter: Option<i64> = None;
+    for (k, c) in t.chapters.iter().enumerate() {
+        if c.title.trim().is_empty() {
+            e.push(format!("chapters[{k}] の題名が空です"));
+        }
+        if !(0..=dur).contains(&c.start_ms) {
+            e.push(format!(
+                "chapters[{k}] の start_ms が範囲外です: {}",
+                c.start_ms
+            ));
+        }
+        if prev_chapter.is_some_and(|p| c.start_ms <= p) {
+            e.push(format!("chapters[{k}] が開始時刻の昇順ではありません"));
+        }
+        prev_chapter = Some(c.start_ms);
+    }
     if !t.normalize.target_lufs.is_finite() {
         e.push("normalize.target_lufs が有限ではありません".to_string());
     }
@@ -492,6 +509,7 @@ mod tests {
                 },
             ],
             events: vec![EventEntry::BgmStop { start_ms: 0 }],
+            chapters: vec![],
         }
     }
 
@@ -578,6 +596,34 @@ mod tests {
             t.scenes[0].notes[0].end_ms = 0;
         })
         .is_empty());
+    }
+
+    #[test]
+    fn chapters_are_validated() {
+        let ch = |title: &str, start_ms: i64| ChapterEntry {
+            title: title.into(),
+            start_ms,
+        };
+        let has_chapters = |e: Vec<String>| e.iter().any(|m| m.contains("chapters"));
+        assert!(broken(|t| t.chapters = vec![ch("A", 0), ch("B", 9_000)]).is_empty());
+        assert!(has_chapters(broken(|t| t.chapters = vec![ch("A", -1)])));
+        assert!(has_chapters(broken(|t| t.chapters = vec![ch("A", 9_001)])));
+        assert!(has_chapters(broken(
+            |t| t.chapters = vec![ch("A", 2_000), ch("B", 2_000)]
+        )));
+        assert!(has_chapters(broken(
+            |t| t.chapters = vec![ch("A", 2_000), ch("B", 1_000)]
+        )));
+        assert!(has_chapters(broken(|t| t.chapters = vec![ch("", 0)])));
+        assert!(has_chapters(broken(|t| t.chapters = vec![ch("  ", 0)])));
+    }
+
+    #[test]
+    fn timeline_without_chapters_loads_and_omits_the_key() {
+        let json = sample().to_json_pretty();
+        assert!(!json.contains("chapters"));
+        let t = load_str(&json).unwrap();
+        assert!(t.chapters.is_empty());
     }
 
     #[test]

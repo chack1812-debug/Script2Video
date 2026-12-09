@@ -21,6 +21,15 @@ pub struct Timeline {
     pub takes: Vec<TakeEntry>,
     pub lines: Vec<LineEntry>,
     pub events: Vec<EventEntry>,
+    /// 動画のチャプター(`#chapter`)。開始時刻の昇順。無ければ省略
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<ChapterEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChapterEntry {
+    pub title: String,
+    pub start_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

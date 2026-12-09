@@ -338,6 +338,7 @@ mod tests {
                 line("S01-L003", "S01", "田中", 4_000, 5_000),
             ],
             events: vec![],
+            chapters: vec![],
         }
     }
 

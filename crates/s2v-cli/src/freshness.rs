@@ -94,6 +94,7 @@ mod tests {
             takes: vec![],
             lines: vec![],
             events: vec![],
+            chapters: vec![],
         }
     }
 

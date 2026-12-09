@@ -629,6 +629,7 @@ mod tests {
                 line("S01-L002", "さようなら。", 1500, 1500),
             ],
             events: vec![],
+            chapters: vec![],
         }
     }
 
