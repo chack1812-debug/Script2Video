@@ -34,7 +34,7 @@ script2video render <台本.txt> [--config <設定.toml>]
 
 ### 配布パッケージを使う(Rust 不要)
 
-[宇摩コードワークスのサイト](https://umacodeworks.jp/script2video.html)から `Script2Video_v0.2.22.zip` をダウンロードして展開する(GitHub には zip を置いていない)。中身は `script2video.exe`・`install-ffmpeg.ps1`・`Operating Manual.html`・`README.md`。
+[宇摩コードワークスのサイト](https://umacodeworks.jp/script2video.html)から `Script2Video_v0.2.23.zip` をダウンロードして展開する(GitHub には zip を置いていない)。中身は `script2video.exe`・`install-ffmpeg.ps1`・`Operating Manual.html`・`README.md`。
 
 1. PATH の通ったフォルダ(なければ作って PATH に追加)に展開する。
 2. ffmpeg は同梱していない。PowerShell で `install-ffmpeg.ps1` を実行して入れる。
@@ -78,7 +78,7 @@ script2video build 第1話.txt --voice-dir 収録/
 #note[N02] 二人は黙る。
 ```
 
-詳しくは [台本仕様.md](台本仕様.md) の §2.8(`#cut`・`#visual`)・§2.9(`#note`)を参照。
+詳しくは [台本仕様.md](台本仕様.md) の §2.8(`#cut`・`#visual`)・§2.9(`#note`)・§2.10(`#chapter`)を参照。
 
 ## 合成役(音声合成で台詞を作る)
 
@@ -220,7 +220,7 @@ tracks/S01_C02.mp4     S01-C02 の動画
 
 吹き出しとト書きは縦書きで、画面に自動配置する。台本フォルダに `bubbles.json` があれば、そこに書かれた項目の位置・大きさを使う。自動配置の吹き出しが長すぎて収まらないときは、画面に収まる大きさに切り詰めて警告を出す(終了コード 1)。`bubbles.json` で手動に置いた項目の文字が保存された枠に収まらないときも、枠を必要な大きさまで広げて警告を出す(終了コード 1)。広げても画面に入らないときは、画面の大きさに切り詰めて枠の中で切って描き、警告を出す。フォントに無い文字は、項目ごとに警告を出して代わりの字形で描く。
 
-出力は台本フォルダの `output.mp4`(H.264 + AAC、`-movflags +faststart`)。中間ファイルは `work/render/` に作る(削除してよい)。失敗したときは `output.mp4` を変えない。
+出力は台本フォルダの `output.mp4`(H.264 + AAC、`-movflags +faststart`)。中間ファイルは `work/render/` に作る(削除してよい)。失敗したときは `output.mp4` を変えない。チャプターがあるときは、`output.mp4` への埋め込みと `output.chapters.txt` も出す(下の「チャプター」)。
 
 終了コードは `build` と同じ: `0` 成功、`1` 警告あり(出力はできている)、`2` 失敗。
 
@@ -271,6 +271,32 @@ tracks/S01_C02.mp4     S01-C02 の動画
 - 効果によっては、使っている ffmpeg の版で使えないことがある(`render` の開始時に確かめ、使えない効果は `output.mp4` を作る前にエラーになる)。大きさを指定した `pixelize` は遅く、1080p で切替 1 つにつき約 4 秒かかる。
 - 既定は `config.toml` の `[render] transition = "fade 500"`(台本と同じ書式)。最初のカット以外のすべての境界に効き、台本の指定が優先する。その行だけ普通の切り替えに戻すときは `transition=cut` と書く(時間は書かない)。書かなければ従来と同じ。
 
+### チャプター
+
+台本に `#chapter 題名` を書くと、その位置(次の台詞の開始など、`#note` と同じ「その行の現在位置」)がチャプターの開始になる。題名は必須で、番号は付かない(`number` は何も書き込まない)。
+
+```
+#chapter はじめに
+#paragraph[S01] 港の朝
+[S01-L001] A:おはよう。
+#chapter 港の朝
+[S01-L002] B:今日も晴れだね。
+```
+
+`render` は、チャプターを `output.mp4` に埋め込み(再エンコードしない)、YouTube の説明欄に貼る `output.chapters.txt` を台本フォルダに書く。
+
+```
+0:00 はじめに
+0:42 港の朝
+```
+
+- 1 時間以上は `h:mm:ss`、それ未満は `m:ss`。秒未満は切り捨て。説明欄にそのまま貼れば、YouTube がチャプターとして認識する。
+- チャプターが一つも無いときは `output.chapters.txt` を書かない(前回のファイルは残る)。
+- `config.toml` の `[render] chapter_auto = true` にすると、台本に `#chapter` が一つも無いとき、各 `#paragraph` をチャプターにする(題名はシーンの名称、無ければ `S02` のようなシーン番号)。`#chapter` が一つでもあれば、`#chapter` だけを使う(混ぜない)。
+- 最初の `#paragraph` より前の `#chapter` は、先に台詞が無ければ最初のシーンに付く。
+- YouTube の条件(先頭が `0:00`・3 つ以上・各 10 秒以上)を満たさないときは警告する(エラーではないが、終了コードは 1)。先頭が 0:00 でなくても、自動では直さない。動画の長さ以降の `#chapter` と、同じ開始時刻の 2 つ目以降も警告して無視する。
+- `output.mp4` と `output.chapters.txt` は同じ段で置き換え、`render` が失敗したときはどちらも変えない(置き換えの 2 つの名前変更の間にプロセスの強制終了や停電が起きるごくまれな場合は、`output.chapters.txt` だけが新しくなることがある)。
+
 字幕の見た目の設定(`[render]`。字幕として描かれるシーンで使う):
 
 | キー | 既定 | 意味 |
@@ -305,6 +331,7 @@ tracks/S01_C02.mp4     S01-C02 の動画
 |-full_dialogue.wav
 |-output.mp4            完成動画。④最終合成が出力する(①は作らない。あれば build が output.stale.mp4 に改名する)
 |-output.stale.mp4      改名された古い完成動画(次の build で上書きされる)
+|-output.chapters.txt   render が書く YouTube 説明欄用のチャプター(#chapter か chapter_auto があるとき)
 |-Process.log           ログ(台本フォルダ直下)
 |-voices/               収録音声(--voice-dir 省略時の既定)
 |   |-S01_L0001.wav
