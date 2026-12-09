@@ -345,8 +345,10 @@ pub(crate) fn check(t: &Timeline) -> Vec<String> {
                 c.start_ms
             ));
         }
-        if prev_chapter.is_some_and(|p| c.start_ms <= p) {
-            e.push(format!("chapters[{k}] が開始時刻の昇順ではありません"));
+        if prev_chapter.is_some_and(|p| c.start_ms < p) {
+            e.push(format!(
+                "chapters[{k}] が開始時刻の昇順(同時刻は可)ではありません"
+            ));
         }
         prev_chapter = Some(c.start_ms);
     }
@@ -608,9 +610,7 @@ mod tests {
         assert!(broken(|t| t.chapters = vec![ch("A", 0), ch("B", 9_000)]).is_empty());
         assert!(has_chapters(broken(|t| t.chapters = vec![ch("A", -1)])));
         assert!(has_chapters(broken(|t| t.chapters = vec![ch("A", 9_001)])));
-        assert!(has_chapters(broken(
-            |t| t.chapters = vec![ch("A", 2_000), ch("B", 2_000)]
-        )));
+        assert!(broken(|t| t.chapters = vec![ch("A", 2_000), ch("B", 2_000)]).is_empty());
         assert!(has_chapters(broken(
             |t| t.chapters = vec![ch("A", 2_000), ch("B", 1_000)]
         )));

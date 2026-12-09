@@ -748,6 +748,29 @@ mod tests {
     }
 
     #[test]
+    fn chapters_at_the_same_time_are_both_exported() {
+        use s2v_core::placement::PlacedChapter;
+        let audio = sample_audio();
+        let mut placement = sample_placement();
+        placement.scenes[0].chapters = ["前", "後"]
+            .iter()
+            .map(|t| PlacedChapter {
+                at: 48_000,
+                title: t.to_string(),
+            })
+            .collect();
+        let (visuals, _) = layout_visuals(&placement.scenes, ceil_ms(216_001));
+        let v = timeline_value(&sample_input(&placement, &audio, &visuals)).unwrap();
+        assert_eq!(
+            v["chapters"],
+            serde_json::json!([
+                {"title":"前","start_ms":1000},
+                {"title":"後","start_ms":1000}
+            ])
+        );
+    }
+
+    #[test]
     fn scene_style_is_converted_to_string() {
         use s2v_core::config::RenderStyle;
         let mut placement = sample_placement();
