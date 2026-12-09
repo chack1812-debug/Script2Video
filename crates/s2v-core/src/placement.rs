@@ -109,6 +109,14 @@ pub struct PlacedNote {
     pub after_cut: usize,
 }
 
+/// チャプター。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedChapter {
+    /// `#chapter` の行の現在位置(サンプル)
+    pub at: i64,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedScene {
     pub id: u32,
@@ -122,6 +130,7 @@ pub struct PlacedScene {
     /// 常に 1 つ以上。先頭は C01
     pub cuts: Vec<PlacedCut>,
     pub notes: Vec<PlacedNote>,
+    pub chapters: Vec<PlacedChapter>,
     /// 台詞の見せ方。省略したシーンは直前のシーンから引き継いだ値(最初まで `None`)
     pub style: Option<RenderStyle>,
 }
@@ -183,6 +192,7 @@ struct OpenScene {
     span: Option<(i64, i64)>,
     cuts: Vec<PlacedCut>,
     notes: Vec<PlacedNote>,
+    chapters: Vec<PlacedChapter>,
     style: Option<RenderStyle>,
 }
 
@@ -208,6 +218,7 @@ impl OpenScene {
                 transition,
             }],
             notes: Vec::new(),
+            chapters: Vec::new(),
         }
     }
 
@@ -339,6 +350,17 @@ pub fn place(
                         at: cursor,
                         text: text.clone(),
                         after_cut,
+                    });
+                }
+                ScriptCommand::Chapter { title, .. } => {
+                    if open.is_none() {
+                        open = Some(OpenScene::new(0, None, cursor, current_style, None));
+                        first_in_scene = true;
+                    }
+                    let s = open.as_mut().expect("直前で開いている");
+                    s.chapters.push(PlacedChapter {
+                        at: cursor,
+                        title: title.clone(),
                     });
                 }
                 ScriptCommand::Pause(ms) => {
@@ -555,6 +577,7 @@ pub fn place(
             end,
             cuts: s.cuts,
             notes: s.notes,
+            chapters: s.chapters,
             style: s.style,
         });
     }
@@ -871,6 +894,43 @@ mod tests {
         let p = place(&flatten(&s), &present(&[(1, 1, 1000.0)]), 200);
         assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
         assert!(p.errors[0].contains("S01-C01"), "{:?}", p.errors);
+    }
+
+    #[test]
+    fn chapter_は台詞の間の現在位置に置かれる() {
+        let s = scenes("#paragraph[S01]
+[S01-L001] A:一
+#chapter 港の朝
+[S01-L002] A:二
+");
+        let p = place(
+            &flatten(&s),
+            &present(&[(1, 1, 1000.0), (1, 2, 1000.0)]),
+            200,
+        );
+        let sc = &p.scenes[0];
+        assert_eq!(sc.chapters.len(), 1);
+        assert_eq!(sc.chapters[0].title, "港の朝");
+        assert_eq!(ms(sc.chapters[0].at), 1000.0);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
+
+    #[test]
+    fn chapter_が最初の_paragraph_より前なら_s00_に入る() {
+        let s = scenes("#chapter 前
+[S00-L001] A:一
+#paragraph[S01]
+[S01-L001] A:二
+");
+        let p = place(
+            &flatten(&s),
+            &present(&[(0, 1, 1000.0), (1, 1, 1000.0)]),
+            200,
+        );
+        assert_eq!(p.scenes[0].id, 0);
+        assert_eq!(p.scenes[0].chapters.len(), 1);
+        assert_eq!(p.scenes[0].chapters[0].title, "前");
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
     }
 
     #[test]

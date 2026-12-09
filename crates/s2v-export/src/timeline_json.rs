@@ -416,6 +416,7 @@ mod tests {
                         transition: None,
                     }],
                     notes: vec![],
+                    chapters: vec![],
                 },
                 PlacedScene {
                     style: None,
@@ -427,6 +428,7 @@ mod tests {
                     end: 216_000,
                     cuts: vec![cut(1)],
                     notes: vec![],
+                    chapters: vec![],
                 },
             ],
             events: vec![
@@ -746,6 +748,7 @@ mod tests {
             end: 48,
             cuts: vec![cut(1)],
             notes: vec![],
+            chapters: vec![],
         });
         let audio = audio_for(&placement);
         let visuals = visuals_of(&placement);
@@ -781,6 +784,7 @@ mod tests {
             end: 96_048,
             cuts: vec![cut(1)],
             notes: vec![],
+            chapters: vec![],
         });
         for (n, start) in [(1u32, 96_000i64), (2, 0)] {
             placement.lines.push(PlacedLine {

@@ -24,10 +24,17 @@ pub struct NoteSpan {
     pub end_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChapterSpan {
+    pub title: String,
+    pub start_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneSpans {
     pub cuts: Vec<CutSpan>,
     pub notes: Vec<NoteSpan>,
+    pub chapters: Vec<ChapterSpan>,
 }
 
 /// シーンごとのカット・ト書きの区間と、警告(長さ 0 のシーン・カット・ト書き)。
@@ -90,7 +97,19 @@ pub fn layout_visuals(scenes: &[PlacedScene], duration_ms: i64) -> (Vec<SceneSpa
                 end_ms: end,
             });
         }
-        out.push(SceneSpans { cuts, notes });
+        let chapters = s
+            .chapters
+            .iter()
+            .map(|c| ChapterSpan {
+                title: c.title.clone(),
+                start_ms: clamp(c.at),
+            })
+            .collect();
+        out.push(SceneSpans {
+            cuts,
+            notes,
+            chapters,
+        });
     }
     (out, warnings)
 }
@@ -138,6 +157,7 @@ mod tests {
                     after_cut: after,
                 })
                 .collect(),
+            chapters: Vec::new(),
         }
     }
 
@@ -260,5 +280,29 @@ mod tests {
         let (v, _) = layout_visuals(&sc, 2000);
         assert_eq!(spans(&v[0]).0, vec![("S01-C01".into(), 0, 1000)]);
         assert_eq!(spans(&v[1]).0, vec![("S02-C01".into(), 1000, 2000)]);
+    }
+
+    #[test]
+    fn chapters_は_notes_と同じくシーンの範囲にクランプされる() {
+        use crate::placement::PlacedChapter;
+        let mut a = scene(1, 0, &[], &[]);
+        a.chapters = vec![
+            PlacedChapter {
+                at: s48(1500),
+                title: "中".into(),
+            },
+            PlacedChapter {
+                at: s48(9000),
+                title: "外".into(),
+            },
+        ];
+        let b = scene(2, 4000, &[], &[]);
+        let (sp, w) = layout_visuals(&[a, b], 8000);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(sp[0].chapters.len(), 2);
+        assert_eq!(sp[0].chapters[0].title, "中");
+        assert_eq!(sp[0].chapters[0].start_ms, 1500);
+        assert_eq!(sp[0].chapters[1].start_ms, 4000);
+        assert!(sp[1].chapters.is_empty());
     }
 }

@@ -113,6 +113,11 @@ pub enum ScriptCommand {
         text: String,
         line_no: usize,
     },
+    /// `#chapter 題名`(動画のチャプター)
+    Chapter {
+        title: String,
+        line_no: usize,
+    },
     BgmStart(String),
     BgmStop,
     /// `#se ファイル名 [at=|end=] [gain=]`

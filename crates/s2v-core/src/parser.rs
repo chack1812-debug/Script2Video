@@ -541,6 +541,17 @@ impl ScriptParser {
         }))
     }
 
+    fn parse_chapter(&mut self, arg: &str, line_no: usize) -> Option<ScriptItem> {
+        if arg.is_empty() {
+            self.error(line_no, "#chapter の題名がありません");
+            return None;
+        }
+        Some(ScriptItem::Command(ScriptCommand::Chapter {
+            title: arg.to_string(),
+            line_no,
+        }))
+    }
+
     /// `#visual (video loop) 本文`。括弧の中が ASCII の英数字と空白だけなら印として読む。
     fn parse_visual(&mut self, arg: &str, line_no: usize) -> Option<ScriptItem> {
         let mut kind = None;
@@ -638,6 +649,7 @@ impl ScriptParser {
                     }
                 },
                 "visual" => self.parse_visual(arg, line_no),
+                "chapter" => self.parse_chapter(arg, line_no),
                 "bgm_start" => Some(ScriptItem::Command(ScriptCommand::BgmStart(
                     self.resolve_asset_path("bgm_dir", "BGM", arg, line_no),
                 ))),
@@ -2328,6 +2340,40 @@ A:田中,room_size=0.4,reverb_wet=0.2,speedScale=1.2,style=x
         assert!(p.errors()[0].message.contains("zzz"), "{:?}", p.errors());
         let (_, p) = parse_script("#paragraph 朝 transition=fade\n");
         assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
+    }
+
+    #[test]
+    fn chapter_は題名を読む() {
+        let (scenes, p) = parse_script("#chapter 港の朝
+");
+        let c = commands(&scenes);
+        assert!(
+            matches!(&c[0], ScriptCommand::Chapter { title, .. } if title == "港の朝"),
+            "{c:?}"
+        );
+        assert_eq!(c.len(), 1);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+    }
+
+    #[test]
+    fn chapter_の題名が空ならエラー() {
+        for src in ["#chapter
+", "#chapter   
+"] {
+            let (_, p) = parse_script(src);
+            assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
+            assert!(p.errors()[0].message.contains("題名"), "{:?}", p.errors());
+        }
+    }
+
+    #[test]
+    fn chapter_に番号は付けられず未知のコマンドとして警告される() {
+        let (scenes, p) = parse_script("#chapter[C01] x
+");
+        assert!(scenes[0].items.is_empty());
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        assert_eq!(p.warnings().len(), 1, "{:?}", p.warnings());
+        assert!(p.warnings()[0].message.contains("不明なコマンド"));
     }
 
     #[test]
