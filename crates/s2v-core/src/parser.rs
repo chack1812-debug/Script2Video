@@ -2344,8 +2344,7 @@ A:田中,room_size=0.4,reverb_wet=0.2,speedScale=1.2,style=x
 
     #[test]
     fn chapter_は題名を読む() {
-        let (scenes, p) = parse_script("#chapter 港の朝
-");
+        let (scenes, p) = parse_script("#chapter 港の朝\n");
         let c = commands(&scenes);
         assert!(
             matches!(&c[0], ScriptCommand::Chapter { title, .. } if title == "港の朝"),
@@ -2357,9 +2356,7 @@ A:田中,room_size=0.4,reverb_wet=0.2,speedScale=1.2,style=x
 
     #[test]
     fn chapter_の題名が空ならエラー() {
-        for src in ["#chapter
-", "#chapter   
-"] {
+        for src in ["#chapter\n", "#chapter   \n"] {
             let (_, p) = parse_script(src);
             assert_eq!(p.errors().len(), 1, "{:?}", p.errors());
             assert!(p.errors()[0].message.contains("題名"), "{:?}", p.errors());
@@ -2368,8 +2365,7 @@ A:田中,room_size=0.4,reverb_wet=0.2,speedScale=1.2,style=x
 
     #[test]
     fn chapter_に番号は付けられず未知のコマンドとして警告される() {
-        let (scenes, p) = parse_script("#chapter[C01] x
-");
+        let (scenes, p) = parse_script("#chapter[C01] x\n");
         assert!(scenes[0].items.is_empty());
         assert!(p.errors().is_empty(), "{:?}", p.errors());
         assert_eq!(p.warnings().len(), 1, "{:?}", p.warnings());

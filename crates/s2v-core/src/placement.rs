@@ -258,6 +258,8 @@ pub fn place(
     let mut deferred_se: Vec<(String, SeAnchor, f64, u32)> = Vec::new();
     let mut parallel_left = 0usize;
     let mut parallel_anchor: Option<i64> = None;
+    // シーンが開く前の #chapter。次に開くシーンへ、書かれた位置のまま付ける
+    let mut pending_chapters: Vec<PlacedChapter> = Vec::new();
 
     for (flat_index, fi) in items.iter().enumerate() {
         match fi.item {
@@ -353,15 +355,15 @@ pub fn place(
                     });
                 }
                 ScriptCommand::Chapter { title, .. } => {
-                    if open.is_none() {
-                        open = Some(OpenScene::new(0, None, cursor, current_style, None));
-                        first_in_scene = true;
-                    }
-                    let s = open.as_mut().expect("直前で開いている");
-                    s.chapters.push(PlacedChapter {
+                    // 暗黙の S00 は開かない(台詞のない S00 はエラーになるため)
+                    let ch = PlacedChapter {
                         at: cursor,
                         title: title.clone(),
-                    });
+                    };
+                    match open.as_mut() {
+                        Some(s) => s.chapters.push(ch),
+                        None => pending_chapters.push(ch),
+                    }
                 }
                 ScriptCommand::Pause(ms) => {
                     // 負の値や極端な値でも cursor が後退・あふれないようにする
@@ -514,7 +516,14 @@ pub fn place(
                 });
             }
         }
+        if let Some(s) = open.as_mut() {
+            if !pending_chapters.is_empty() {
+                s.chapters.splice(0..0, pending_chapters.drain(..));
+            }
+        }
     }
+    // シーンが一つも開かなかった台本の #chapter は、付ける先が無いので捨てる
+    drop(pending_chapters);
     if let Some(s) = open.take() {
         closed.push(s);
     }
@@ -898,11 +907,7 @@ mod tests {
 
     #[test]
     fn chapter_は台詞の間の現在位置に置かれる() {
-        let s = scenes("#paragraph[S01]
-[S01-L001] A:一
-#chapter 港の朝
-[S01-L002] A:二
-");
+        let s = scenes("#paragraph[S01]\n[S01-L001] A:一\n#chapter 港の朝\n[S01-L002] A:二\n");
         let p = place(
             &flatten(&s),
             &present(&[(1, 1, 1000.0), (1, 2, 1000.0)]),
@@ -917,11 +922,7 @@ mod tests {
 
     #[test]
     fn chapter_が最初の_paragraph_より前なら_s00_に入る() {
-        let s = scenes("#chapter 前
-[S00-L001] A:一
-#paragraph[S01]
-[S01-L001] A:二
-");
+        let s = scenes("#chapter 前\n[S00-L001] A:一\n#paragraph[S01]\n[S01-L001] A:二\n");
         let p = place(
             &flatten(&s),
             &present(&[(0, 1, 1000.0), (1, 1, 1000.0)]),
@@ -930,6 +931,44 @@ mod tests {
         assert_eq!(p.scenes[0].id, 0);
         assert_eq!(p.scenes[0].chapters.len(), 1);
         assert_eq!(p.scenes[0].chapters[0].title, "前");
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
+
+    #[test]
+    fn chapter_が最初の_paragraph_より前で台詞もないなら空の_s00_を作らず次のシーンに付く() {
+        let s = scenes("#chapter はじめに\n#paragraph[S01]\n[S01-L001] A:一\n");
+        let p = place(&flatten(&s), &present(&[(1, 1, 1000.0)]), 200);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.scenes.len(), 1);
+        assert_eq!(p.scenes[0].id, 1);
+        assert_eq!(p.scenes[0].chapters.len(), 1);
+        assert_eq!(p.scenes[0].chapters[0].title, "はじめに");
+        assert_eq!(p.scenes[0].chapters[0].at, 0);
+        let (spans, w) = crate::visual_timeline::layout_visuals(&p.scenes, 1000);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(spans[0].chapters[0].start_ms, 0);
+    }
+
+    #[test]
+    fn chapter_だけの台本はシーンを作らない() {
+        let s = scenes("#chapter はじめに\n");
+        let p = place(&flatten(&s), &present(&[]), 200);
+        assert!(p.scenes.is_empty());
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
+
+    #[test]
+    fn 台詞の後ろの_chapter_は開いている_s00_に入る() {
+        let s = scenes("[S00-L001] A:一\n#chapter 途中\n#paragraph[S01]\n[S01-L001] A:二\n");
+        let p = place(
+            &flatten(&s),
+            &present(&[(0, 1, 1000.0), (1, 1, 1000.0)]),
+            200,
+        );
+        assert_eq!(p.scenes[0].id, 0);
+        assert_eq!(p.scenes[0].chapters.len(), 1);
+        assert_eq!(ms(p.scenes[0].chapters[0].at), 1000.0);
+        assert!(p.scenes[1].chapters.is_empty());
         assert!(p.errors.is_empty(), "{:?}", p.errors);
     }
 
