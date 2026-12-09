@@ -8,10 +8,13 @@ pub struct Chapter {
     pub title: String,
 }
 
-/// 動画のチャプター一覧と警告を返す。`tl.chapters` が優先、無ければ `auto` でシーンごと。
-/// 開始が `duration_ms` 以上のものと、同じ開始時刻の後のものは警告して落とす。
+/// 動画のチャプター一覧と警告を返す。`tl.chapters` が優先、無ければ `auto` でシーンごと
+/// (開始はシーンの最初のカットの開始。カットが無ければシーンの `start_ms`)。
+/// 開始が `duration_ms` 以上のものは警告して落とす。同じ開始時刻のものは、`#chapter` なら後のものを、
+/// 自動なら前のもの(長さ 0 で見えないシーン)を警告して落とす。
 pub fn resolve_chapters(tl: &Timeline, auto: bool) -> (Vec<Chapter>, Vec<String>) {
-    let raw: Vec<Chapter> = if !tl.chapters.is_empty() {
+    let explicit = !tl.chapters.is_empty();
+    let raw: Vec<Chapter> = if explicit {
         tl.chapters
             .iter()
             .map(|c| Chapter {
@@ -23,7 +26,7 @@ pub fn resolve_chapters(tl: &Timeline, auto: bool) -> (Vec<Chapter>, Vec<String>
         tl.scenes
             .iter()
             .map(|s| Chapter {
-                start_ms: s.start_ms,
+                start_ms: s.cuts.first().map_or(s.start_ms, |c| c.start_ms),
                 title: s.name.clone().unwrap_or_else(|| s.id.clone()),
             })
             .collect()
@@ -40,10 +43,21 @@ pub fn resolve_chapters(tl: &Timeline, auto: bool) -> (Vec<Chapter>, Vec<String>
                 mmss(c.start_ms)
             ));
         } else if out.last().is_some_and(|p| p.start_ms == c.start_ms) {
+            let dropped = if explicit {
+                c
+            } else {
+                // 自動: 前のシーンは長さ 0 で見えないので、見える後のシーンを残す
+                std::mem::replace(out.last_mut().expect("直前がある"), c)
+            };
             warnings.push(format!(
-                "チャプター「{}」は直前と同じ開始時刻({})なので無視しました",
-                c.title,
-                mmss(c.start_ms)
+                "チャプター「{}」は{}と同じ開始時刻({})なので無視しました",
+                dropped.title,
+                if explicit {
+                    "直前"
+                } else {
+                    "次のシーン"
+                },
+                mmss(dropped.start_ms)
             ));
         } else {
             out.push(c);
@@ -63,11 +77,15 @@ fn mmss(ms: i64) -> String {
     }
 }
 
-/// YouTube の説明欄に貼る `m:ss 題名` の行(各行は改行で終わる)。
+/// YouTube の説明欄に貼る `m:ss 題名` の行(各行は LF で終わる)。題名の CR・LF は空白にし、
+/// 1 チャプターが必ず 1 行になるようにする。
 pub fn youtube_text(chapters: &[Chapter]) -> String {
     chapters
         .iter()
-        .map(|c| format!("{} {}\n", mmss(c.start_ms), c.title))
+        .map(|c| {
+            let title = c.title.replace(['\r', '\n'], " ");
+            format!("{} {title}\n", mmss(c.start_ms))
+        })
         .collect()
 }
 
@@ -78,7 +96,7 @@ pub fn ffmetadata(chapters: &[Chapter], duration_ms: i64) -> String {
         let end = chapters.get(k + 1).map_or(duration_ms, |n| n.start_ms);
         let mut title = String::new();
         for ch in c.title.chars() {
-            if matches!(ch, '=' | ';' | '#' | '\\' | '\n') {
+            if matches!(ch, '=' | ';' | '#' | '\\' | '\n' | '\r') {
                 title.push('\\');
             }
             title.push(ch);
@@ -236,6 +254,54 @@ mod tests {
         assert_eq!(v, vec![ch(0, "A"), ch(2_000, "C")]);
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("B"), "{w:?}");
+    }
+
+    fn cut(id: &str, start_ms: i64, end_ms: i64) -> crate::CutEntry {
+        crate::CutEntry {
+            id: id.into(),
+            start_ms,
+            end_ms,
+            visual: None,
+            transition: None,
+        }
+    }
+
+    #[test]
+    fn resolve_auto_uses_the_first_cut_start_of_each_scene() {
+        // S01 は先頭の #pause 1500 で、シーンの start_ms(最初の台詞)は 1500 だがカットは 0 から
+        let mut t = tl(9_000);
+        t.scenes[0].start_ms = 1_500;
+        t.scenes[0].cuts = vec![cut("S01-C01", 0, 4_000)];
+        t.scenes[1].start_ms = 4_500;
+        t.scenes[1].cuts = vec![cut("S02-C01", 4_000, 9_000)];
+        let (v, w) = resolve_chapters(&t, true);
+        // 名前の無い S02 は ID が題名
+        assert_eq!(v, vec![ch(0, "導入"), ch(4_000, "S02")]);
+        assert!(w.is_empty(), "{w:?}");
+        // カットの無いシーンはシーンの start_ms
+        t.scenes[1].cuts.clear();
+        assert_eq!(resolve_chapters(&t, true).0[1], ch(4_500, "S02"));
+    }
+
+    #[test]
+    fn resolve_auto_keeps_the_later_scene_of_the_same_start() {
+        // 長さ 0 で見えない S01 と、同じ時刻から始まる S02: 見える S02 を残す
+        let mut t = tl(9_000);
+        t.scenes[0].end_ms = 0;
+        t.scenes[0].cuts = vec![cut("S01-C01", 0, 0)];
+        t.scenes[1].start_ms = 0;
+        t.scenes[1].cuts = vec![cut("S02-C01", 0, 9_000)];
+        let (v, w) = resolve_chapters(&t, true);
+        assert_eq!(v, vec![ch(0, "S02")]);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("導入"), "{w:?}");
+    }
+
+    #[test]
+    fn titles_with_cr_or_lf_stay_on_one_line() {
+        assert_eq!(youtube_text(&[ch(0, "a\r\nb\rc\nd")]), "0:00 a  b c d\n");
+        let m = ffmetadata(&[ch(0, "x\ry")], 1);
+        assert!(m.contains("title=x\\\ry\n"), "{m:?}");
     }
 
     #[test]

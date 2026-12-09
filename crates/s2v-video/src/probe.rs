@@ -315,6 +315,8 @@ fn to_ms(t: i64, time_base: &str) -> Option<i64> {
 
 /// `ffprobe -show_chapters -of json` の出力が、期待するチャプター((開始 ms, 題名) の並び)と
 /// 個数・開始時刻・題名で一致するかを確かめる。違いがあればエラー文を返す。
+/// mp4(mov muxer)のチャプターは必ず 0 から始まるので、1 つ目の開始は `expected` の値に
+/// かかわらず 0 を期待する(2 つ目以降は `expected` のとおり)。
 pub fn check_chapters(probe_json: &str, expected: &[(i64, String)]) -> Vec<String> {
     let got: ProbeChapters = match serde_json::from_str(probe_json) {
         Ok(v) => v,
@@ -330,6 +332,7 @@ pub fn check_chapters(probe_json: &str, expected: &[(i64, String)]) -> Vec<Strin
     let mut errs = Vec::new();
     for (k, (c, (start_ms, title))) in got.chapters.iter().zip(expected).enumerate() {
         let no = k + 1;
+        let start_ms = if k == 0 { &0 } else { start_ms };
         let got_ms = to_ms(c.start, &c.time_base);
         if got_ms != Some(*start_ms) {
             errs.push(format!(
@@ -514,6 +517,27 @@ mod tests {
             "{:?}",
             check_chapters(&tb, &expected_chapters())
         );
+    }
+
+    #[test]
+    fn first_chapter_is_expected_at_zero_because_mp4_chapters_start_at_zero() {
+        // 台本の 1 つ目のチャプターが 0 より後でも、mp4 では 0 から始まる
+        let late_first = vec![(1_110, "港の=朝".to_string()), (12_345, "B".to_string())];
+        let e = check_chapters(CHAPTERS_JSON, &late_first);
+        assert!(e.is_empty(), "{e:?}");
+        // 1 つ目が 0 でない mp4 は誤り
+        let e = check_chapters(
+            &CHAPTERS_JSON.replace("\"start\":0", "\"start\":1110"),
+            &late_first,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("チャプター 1 の開始"), "{e:?}");
+        // 2 つ目以降は今までどおり比べる
+        let e = check_chapters(
+            CHAPTERS_JSON,
+            &[(1_110, "港の=朝".to_string()), (12_000, "B".to_string())],
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
     }
 
     #[test]

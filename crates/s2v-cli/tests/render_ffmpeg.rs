@@ -1902,8 +1902,10 @@ mod chapters {
     use std::fs;
     use std::path::PathBuf;
 
-    /// `#chapter` 2 つ(台詞 1 つ目と 2 つ目の前)の台本。
-    const TWO_CHAPTERS: &str = "#paragraph[S01] 朝\n#visual (image) 朝の居間。\n#chapter 始まり\n[S01-L001] A:おはよう。\n#chapter 港の=朝\n[S01-L002] A:おはよう。\n";
+    /// `#chapter` 2 つ(台詞 1 つ目と 2 つ目の前)の台本。2 つ目の題名は ffmetadata で
+    /// エスケープの要る文字(`=` `;` `#` `\`)を含む。
+    const TWO_CHAPTERS: &str = "#paragraph[S01] 朝\n#visual (image) 朝の居間。\n#chapter 始まり\n[S01-L001] A:おはよう。\n#chapter 港の=朝;#2\\x\n[S01-L002] A:おはよう。\n";
+    const TITLE2: &str = "港の=朝;#2\\x";
 
     fn txt(p: &Project) -> PathBuf {
         p.dir.join("output.chapters.txt")
@@ -1944,15 +1946,12 @@ mod chapters {
         assert!(a.start_ms < b.start_ms, "{:?}", tl.chapters);
         assert_eq!(
             probed_chapters(&p),
-            vec![
-                (a.start_ms, "始まり".to_string()),
-                (b.start_ms, "港の=朝".to_string())
-            ]
+            vec![(0, "始まり".to_string()), (b.start_ms, TITLE2.to_string())]
         );
         assert_eq!(
             fs::read_to_string(txt(&p)).unwrap(),
             format!(
-                "{} 始まり\n{} 港の=朝\n",
+                "{} 始まり\n{} {TITLE2}\n",
                 m_ss(a.start_ms),
                 m_ss(b.start_ms)
             )
@@ -1973,6 +1972,61 @@ mod chapters {
             2,
             "{s:?}"
         );
+    }
+
+    #[test]
+    fn first_chapter_after_the_first_line_starts_at_zero_in_the_mp4() {
+        if skip() {
+            return;
+        }
+        let body = "#paragraph[S01] 朝
+#visual (image) 朝の居間。
+[S01-L001] A:おはよう。
+#chapter 港
+[S01-L002] A:おはよう。
+";
+        let p = project(body, &[("S01.png", Asset::Png(RED))], 30, "");
+        // 先頭が 0:00 でない(と 3 つ未満)の警告だけ。終了コード 1
+        assert_eq!(p.render(), Outcome::Warnings, "{}", p.log());
+        let start = p.timeline().chapters[0].start_ms;
+        assert!(start > 0, "{start}");
+        // txt は台本どおりの時刻、mp4 は 0 から(mp4 のチャプターは 0 から始まる)
+        assert_eq!(
+            fs::read_to_string(txt(&p)).unwrap(),
+            format!(
+                "{} 港
+",
+                m_ss(start)
+            )
+        );
+        assert_eq!(probed_chapters(&p), vec![(0, "港".to_string())]);
+        assert!(p.log().contains("先頭が 0:00"), "{}", p.log());
+    }
+
+    #[test]
+    fn chapter_auto_with_a_leading_pause_starts_at_zero() {
+        if skip() {
+            return;
+        }
+        let body = "#paragraph[S01] 朝
+#visual (image) 朝の居間。
+#pause 1500
+[S01-L001] A:おはよう。
+";
+        let p = project(
+            body,
+            &[("S01.png", Asset::Png(RED))],
+            30,
+            "chapter_auto = true",
+        );
+        p.render_ok();
+        assert_eq!(
+            fs::read_to_string(txt(&p)).unwrap(),
+            "0:00 朝
+"
+        );
+        assert_eq!(probed_chapters(&p), vec![(0, "朝".to_string())]);
+        assert!(!p.log().contains("先頭が 0:00"), "{}", p.log());
     }
 
     #[test]
