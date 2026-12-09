@@ -290,11 +290,13 @@ tracks/S01_C02.mp4     S01-C02 の動画
 0:42 港の朝
 ```
 
-- 1 時間以上は `h:mm:ss`、それ未満は `m:ss`。秒未満は切り捨て。説明欄にそのまま貼れば、YouTube がチャプターとして認識する。
+- 1 時間以上は `h:mm:ss`、それ未満は `m:ss`。秒未満は切り捨て。説明欄にそのまま貼れば、YouTube がチャプターとして認識する。UTF-8(BOM なし)・改行 LF で、題名の中の改行は空白にする(1 チャプター 1 行)。
+- チャプターの時刻は音声のミリ秒(切り捨て)で決め、コマ単位には揃えない(動画上のずれは 1 コマ未満)。
+- mp4 のチャプターは必ず 0 から始まる。最初の `#chapter` が 0:00 より後のとき、`output.mp4` に埋め込んだ 1 つ目のチャプターは 0:00 から始まり、`output.chapters.txt` には台本どおりの時刻を書く(YouTube はどのみち先頭が 0:00 である必要があり、警告が出る)。
 - チャプターが一つも無いときは `output.chapters.txt` を書かない(前回のファイルは残る)。
-- `config.toml` の `[render] chapter_auto = true` にすると、台本に `#chapter` が一つも無いとき、各 `#paragraph` をチャプターにする(題名はシーンの名称、無ければ `S02` のようなシーン番号)。`#chapter` が一つでもあれば、`#chapter` だけを使う(混ぜない)。
+- `config.toml` の `[render] chapter_auto = true` にすると、台本に `#chapter` が一つも無いとき、各 `#paragraph` をチャプターにする(開始はシーンの最初のカットの開始。題名はシーンの名称、無ければ `S02` のようなシーン番号)。`#chapter` が一つでもあれば、`#chapter` だけを使う(混ぜない)。
 - 最初の `#paragraph` より前の `#chapter` は、先に台詞が無ければ最初のシーンに付く。
-- YouTube の条件(先頭が `0:00`・3 つ以上・各 10 秒以上)を満たさないときは警告する(エラーではないが、終了コードは 1)。先頭が 0:00 でなくても、自動では直さない。動画の長さ以降の `#chapter` と、同じ開始時刻の 2 つ目以降も警告して無視する。
+- YouTube の条件(先頭が `0:00`・3 つ以上・各 10 秒以上)を満たさないときは警告する(エラーではないが、終了コードは 1)。先頭が 0:00 でなくても、自動では直さない。動画の長さ以降の `#chapter` と、同じ開始時刻の 2 つ目以降も警告して無視する(`chapter_auto` では、同じ開始時刻のシーンは後のシーンを残し、長さ 0 の前のシーンを無視する)。
 - `output.mp4` と `output.chapters.txt` は同じ段で置き換え、`render` が失敗したときはどちらも変えない(置き換えの 2 つの名前変更の間にプロセスの強制終了や停電が起きるごくまれな場合は、`output.chapters.txt` だけが新しくなることがある)。
 
 字幕の見た目の設定(`[render]`。字幕として描かれるシーンで使う):
@@ -355,7 +357,7 @@ tracks/S01_C02.mp4     S01-C02 の動画
 | `Process.log` | 処理の記録・警告・エラー |
 | `work/` | 中間ファイル(削除してよい) |
 
-次の場合は、何も書かず・消さずに終了コード 2 で止まります: 収録フォルダ(`--voice-dir`、省略時は `voices/`)が `work/`・`tracks/`・`timeline/` のどれかと同じ場所(相対パス・存在しないパス・大文字小文字違いも同じ場所とみなします)、台本のファイル名が予約名(`full_dialogue.wav`・`Process.log`・`output.mp4`・`output.stale.mp4`・`bubbles.json`・`bubbles.json.bak`・`.script2video.lock`・`prompts`)のどれか(大文字小文字は区別しません。`voices.txt` などは問題ありません)、`work/`・`tracks/`・`timeline/`(と既定の `voices/`)がリンク(シンボリックリンク・ジャンクション)または台本フォルダの外を指している場合。
+次の場合は、何も書かず・消さずに終了コード 2 で止まります: 収録フォルダ(`--voice-dir`、省略時は `voices/`)が `work/`・`tracks/`・`timeline/` のどれかと同じ場所(相対パス・存在しないパス・大文字小文字違いも同じ場所とみなします)、台本のファイル名が予約名(`full_dialogue.wav`・`Process.log`・`output.mp4`・`output.stale.mp4`・`output.chapters.txt`・`output.chapters.txt.tmp`・`bubbles.json`・`bubbles.json.bak`・`.script2video.lock`・`prompts`)のどれか(大文字小文字は区別しません。`voices.txt` などは問題ありません)、`work/`・`tracks/`・`timeline/`(と既定の `voices/`)がリンク(シンボリックリンク・ジャンクション)または台本フォルダの外を指している場合。
 
 ## ①a の完了条件の確認
 
