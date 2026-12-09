@@ -423,6 +423,8 @@ pub struct RenderConfig {
     /// カット間の既定の切替(`"fade 500"` など。未指定・空は None、`"cut"` は Some(Cut))
     #[serde(deserialize_with = "de_transition", serialize_with = "ser_transition")]
     pub transition: Option<TransitionSpec>,
+    /// `#chapter` が無い台本で、各 `#paragraph` をチャプターにするか
+    pub chapter_auto: bool,
 }
 
 /// `[render] transition` の文字列を読む(空は None)。
@@ -511,6 +513,7 @@ impl Default for RenderConfig {
             speaker_stroke_width: 2.0,
             speaker_padding: 10,
             transition: None,
+            chapter_auto: false,
         }
     }
 }
@@ -1074,5 +1077,19 @@ transition = \"{v}\""
         assert_eq!(RenderConfig::rgb("FFFBE6"), None);
         assert_eq!(RenderConfig::rgb("#FFFBE"), None);
         assert_eq!(RenderConfig::rgb("#GGGGGG"), None);
+    }
+
+    #[test]
+    fn chapter_auto_defaults_false_and_is_readable() {
+        let c = Config::from_toml(MINIMAL).unwrap();
+        assert!(!c.render.chapter_auto);
+        let c = Config::from_toml(&format!(
+            "{MINIMAL}
+[render]
+chapter_auto = true
+"
+        ))
+        .unwrap();
+        assert!(c.render.chapter_auto);
     }
 }

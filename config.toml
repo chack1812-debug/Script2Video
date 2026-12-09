@@ -61,6 +61,7 @@ background = "#000000"       # 背景色
 # ffmpeg = ""                # ffmpeg の場所(省略時は PATH)
 # ffprobe = ""               # ffprobe の場所(省略時は PATH)
 # transition = "fade 500"    # カット切替の既定の効果(効果 [引数] 時間ms。台本の transition= が優先、transition=cut で無効)
+chapter_auto = false       # true で、#chapter が無い台本は各 #paragraph をチャプターにする
 jobs = 1                     # 並列数
 font_path = 'C:\Windows\Fonts\YuGothM.ttc'  # 縦書きに使うフォント
 font_index = 0               # フォントコレクションの番号

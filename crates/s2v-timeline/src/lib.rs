@@ -1,6 +1,7 @@
 //! `timeline.json` v3 の公開の型と検証(映像工程設計書 §3.5〜3.6)。
 //! 書き出す側(s2v-export)も読む側(prompts・bubbles・render)も、この型だけを使う。
 
+pub mod chapters;
 mod validate;
 
 use serde::{Deserialize, Serialize};
