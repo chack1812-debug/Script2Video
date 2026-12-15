@@ -34,11 +34,34 @@ script2video render <台本.txt> [--config <設定.toml>]
 
 ### 配布パッケージを使う(Rust 不要)
 
-[宇摩コードワークスのサイト](https://umacodeworks.jp/script2video.html)から `Script2Video_v0.2.24.zip` をダウンロードして展開する(GitHub には zip を置いていない)。Linux は Ubuntu 26.04 専用の `Script2Video_v0.2.24_linux-x86_64.tar.gz` を使う(下の「Linux(Ubuntu)で使う」)。中身は `script2video.exe`・`install-ffmpeg.ps1`・`Operating Manual.html`・`README.md`。
+[宇摩コードワークスのサイト](https://umacodeworks.jp/script2video.html)から、OS に合う配布パッケージをダウンロードする(GitHub には置いていない)。
+
+| OS | ファイル |
+| --- | --- |
+| Windows | `Script2Video_v0.2.24.zip` |
+| Linux(Ubuntu 26.04 x86_64 専用) | `Script2Video_v0.2.24_linux-x86_64.tar.gz` |
+
+#### Windows
+
+中身は `script2video.exe`・`install-ffmpeg.ps1`・`Operating Manual.html`・`README.md`。
 
 1. PATH の通ったフォルダ(なければ作って PATH に追加)に展開する。
 2. ffmpeg は同梱していない。PowerShell で `install-ffmpeg.ps1` を実行して入れる。
 3. `script2video --help` で動作を確認する。
+
+#### Linux(Ubuntu 26.04)
+
+中身は `script2video`・`install.sh`・`INSTALL-linux.md`・`Operating Manual.html`・`README.md`。Ubuntu 26.04 LTS(x86_64、WSL2 を含む)専用で、それより古い Ubuntu やほかのディストリビューションでは動かない。
+
+```bash
+tar -xzf Script2Video_v0.2.24_linux-x86_64.tar.gz
+cd Script2Video_v0.2.24
+./install.sh             # 自分のユーザー用(~/.local/bin)
+./install.sh --system    # 全ユーザー用(/usr/local/bin、sudo が要る)
+script2video --version
+```
+
+`install.sh` は依存パッケージ(`ffmpeg`・`libssl3t64`・`zlib1g`・`libzstd1`・`libgcc-s1`・`fonts-noto-cjk`)を apt で入れてから本体を置く。`--no-apt` で apt を省ける。`~/.local/bin` が PATH に無いときは `~/.profile` に追加する。縦書きのフォントは `config.toml` の `[bubbles]` の `font_path` に指定する(Linux では必須。`install.sh` が見つかったパスを表示する)。詳細は同梱の `INSTALL-linux.md`、音声合成エンジンの置き場所は下の「Linux(Ubuntu)で使う」を参照。
 
 ### ソースからビルドする
 
@@ -52,7 +75,7 @@ script2video --help
 
 ### Linux(Ubuntu)で使う
 
-Ubuntu(WSL2 を含む)でも、上の「ソースからビルドする」で入れて使える。配布パッケージは Windows 版(zip)のほかに、Ubuntu 26.04 x86_64 専用の Linux 版(`Script2Video_v<版>_linux-x86_64.tar.gz`)がある。展開して `./install.sh` を実行すると、依存パッケージ(`ffmpeg`・`libssl3t64`・`fonts-noto-cjk` など)と本体を入れる(手順は同梱の `INSTALL-linux.md`)。作成は `scripts/package-linux.sh`。
+Ubuntu(WSL2 を含む)でも、上の「ソースからビルドする」で入れて使える。Linux 版の配布パッケージの使い方は上の「配布パッケージを使う」を参照。配布パッケージの作成は `scripts/package-linux.sh`。
 
 - 必要なもの: Rust、ffmpeg・ffprobe(`sudo apt install ffmpeg`)、ビルド時に `pkg-config` と `libssl-dev`(`sudo apt install pkg-config libssl-dev`)。
 - VOICEVOX: [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine/releases) の Linux 版(`run` という実行ファイル)を `~/.local/share/voicevox-engine/`、`/opt/voicevox_engine/`、`/opt/voicevox-engine/` のどれかに置くと、`exe_path` を省略しても自動で探して使う。ほかの場所に置いたときは `exe_path` に `run` のパスを書く。実行権限が要る。
