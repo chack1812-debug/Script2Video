@@ -1620,6 +1620,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures",
+ "libc",
  "reqwest",
  "s2v-core",
  "serde",

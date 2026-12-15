@@ -271,6 +271,9 @@ fn make_readonly(path: &std::path::Path) -> Writable {
     guard
 }
 
+// 読み取り専用のファイルへの置き換え(rename)は、Windows では失敗するが Unix では成功する
+// (Unix で書き込みを防ぐのはフォルダの権限)。この失敗の再現は Windows に限る。
+#[cfg(windows)]
 #[test]
 fn ids_write_failure_leaves_script_untouched() {
     let dir = tempfile::tempdir().unwrap();

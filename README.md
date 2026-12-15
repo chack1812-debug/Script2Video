@@ -50,6 +50,18 @@ script2video --help
 
 コードを更新したら、同じコマンドをもう一度実行して入れ直す(`--force` を付けると同じバージョンでも入れ直す)。
 
+### Linux(Ubuntu)で使う
+
+Ubuntu(WSL2 を含む)でも、上の「ソースからビルドする」で入れて使える。配布パッケージは Windows 版だけ。
+
+- 必要なもの: Rust、ffmpeg・ffprobe(`sudo apt install ffmpeg`)、ビルド時に `pkg-config` と `libssl-dev`(`sudo apt install pkg-config libssl-dev`)。
+- VOICEVOX: [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine/releases) の Linux 版(`run` という実行ファイル)を `~/.local/share/voicevox-engine/`、`/opt/voicevox_engine/`、`/opt/voicevox-engine/` のどれかに置くと、`exe_path` を省略しても自動で探して使う。ほかの場所に置いたときは `exe_path` に `run` のパスを書く。実行権限が要る。
+- XTTS: 自動では探さない。`[xtts]` の `exe_path` と `args` を指定する。XTTS のライセンス上、ボイスクローンの用途でだけ使える。
+- AivisSpeech: Linux 版は対応していない。`aivis` の話者の台詞を、これから合成する必要があるとき(合成済みで記録と一致する音声が揃っているときは除く)、`build` は何も出力せず終了コード 2 で止まる。
+- エンジンの共有: 起動ロックと利用者の記録は、ユーザーごとの専用フォルダ(`$XDG_RUNTIME_DIR/script2voice`、無ければ `/tmp/script2voice-<uid>`、権限 0700)に置く。同じユーザーの複数の `build` はエンジンを共有し、最後の `build` が終わるときにエンジンも止まる。別のユーザー同士では共有しない。同じポートで別のユーザーが起動したエンジンが応答していれば、それに接続するだけで、止めない。
+- 未起動のエンジンは `build` が起動し、そのエンジンを使う最後の `build` が終わると止める。`build` を強制終了(`kill -9` など)すると、エンジンが残ることがある。残ったエンジンは次の実行がそのまま使う(不要なら手で止める)。
+- `bubbles` のブラウザの自動起動は Windows だけ。表示された URL を自分で開く。
+
 ## 使い方
 
 ```bash

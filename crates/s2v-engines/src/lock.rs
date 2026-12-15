@@ -9,6 +9,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -19,9 +20,11 @@ use tracing::warn;
 const RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// `FILE_SHARE_NONE`。他プロセスが開いている間は共有違反で失敗する。
+#[cfg(windows)]
 const FILE_SHARE_NONE: u32 = 0;
 
 /// `ERROR_SHARING_VIOLATION`。他プロセスがロックを保持している状態。
+#[cfg(windows)]
 const ERROR_SHARING_VIOLATION: i32 = 32;
 
 /// 保持している間だけロックを持つ RAII ガード。drop するとハンドルが閉じてロックが解放される。
@@ -30,11 +33,54 @@ pub(crate) struct EngineStartupLock {
 }
 
 /// ロックファイルのパス。Job Object 名と同じ `key` で揃える。
+#[cfg(windows)]
 pub(crate) fn lock_path(key: &str) -> PathBuf {
     std::env::temp_dir().join(format!("script2voice_engine_{key}.lock"))
 }
 
+/// ロックファイルのパス。ユーザーごとの専用フォルダに置く(`private_dir`)。
+/// 専用フォルダを用意できないときは、存在しないフォルダを返し、開く側が失敗するようにする。
+#[cfg(unix)]
+pub(crate) fn lock_path(key: &str) -> PathBuf {
+    private_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("script2voice-unavailable"))
+        .join(format!("script2voice_engine_{key}.lock"))
+}
+
+/// ロックと利用者の記録を置く、このユーザーだけが使えるフォルダ。
+///
+/// 共有の `/tmp` に推測できる名前のファイルを置くと、他のユーザーが symlink を先に作って
+/// こちらのファイルを書き換えさせたり、記録を書き換えて別のプロセスを止めさせたりできる。
+/// そのため `$XDG_RUNTIME_DIR` の下か、`/tmp` の中の uid 付きのフォルダを 0700 で作り、
+/// 自分が所有する本物のフォルダであることを確かめてから使う。エンジンの共有は、同じユーザーの
+/// プロセスの間だけになる。
+#[cfg(unix)]
+pub(crate) fn private_dir() -> io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let uid = unsafe { libc::geteuid() };
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+        Some(base) if base.is_absolute() && base.is_dir() => base.join("script2voice"),
+        _ => std::env::temp_dir().join(format!("script2voice-{uid}")),
+    };
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // symlink を辿らずに調べる。他人が先に作ったフォルダや、権限が緩いフォルダは使わない。
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} は自分だけが使えるフォルダではありません", dir.display()),
+        ));
+    }
+    Ok(dir)
+}
+
 /// ロックの取得を1回だけ試みる。他プロセスが保持していれば `Ok(None)`。
+#[cfg(windows)]
 pub(crate) fn try_acquire(key: &str) -> io::Result<Option<EngineStartupLock>> {
     match OpenOptions::new()
         .create(true)
@@ -45,6 +91,32 @@ pub(crate) fn try_acquire(key: &str) -> io::Result<Option<EngineStartupLock>> {
         Ok(file) => Ok(Some(EngineStartupLock { _file: file })),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// ロックの取得を1回だけ試みる。他プロセスが保持していれば `Ok(None)`。
+///
+/// Unix では `flock(LOCK_EX | LOCK_NB)` を使う。プロセスが落ちれば OS がファイルを閉じてロックも解放される。
+#[cfg(unix)]
+pub(crate) fn try_acquire(key: &str) -> io::Result<Option<EngineStartupLock>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = lock_path(key);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(EngineStartupLock { _file: file }));
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(err)
     }
 }
 
@@ -110,6 +182,47 @@ mod tests {
             try_acquire(&key).unwrap().is_some(),
             "drop で解放されること"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_file_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let key = unique_key("perm");
+        let _held = try_acquire(&key).unwrap().unwrap();
+        let path = lock_path(&key);
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(file_mode & 0o077, 0, "ほかのユーザーが開けないこと");
+        let dir_mode = std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            dir_mode & 0o077,
+            0,
+            "フォルダもほかのユーザーが開けないこと"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_lock_file_is_refused_and_target_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let key = unique_key("symlink");
+        let target = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(target.path(), b"keep").unwrap();
+        std::fs::set_permissions(target.path(), std::fs::Permissions::from_mode(0o640)).unwrap();
+        let path = lock_path(&key);
+        std::os::unix::fs::symlink(target.path(), &path).unwrap();
+
+        assert!(try_acquire(&key).is_err(), "symlink は辿らず失敗すること");
+        assert_eq!(std::fs::read(target.path()).unwrap(), b"keep");
+        let mode = std::fs::metadata(target.path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o640, "対象の権限が変わらないこと");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

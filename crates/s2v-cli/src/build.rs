@@ -136,6 +136,22 @@ fn build(args: &BuildArgs) -> anyhow::Result<Outcome> {
         return Ok(Outcome::Failed);
     }
 
+    // Linux 版が対応していないエンジンで合成が要る台本は、出力を始める前に止める。
+    // 合成済みの音声が揃っていて、エンジンを呼ばない台本は通す。
+    #[cfg(target_os = "linux")]
+    {
+        let uses = aivis_synth_needs(&scenes, &config, &voice_dir, args.voice_dir.is_none());
+        if !uses.is_empty() {
+            for (line_no, speaker) in uses {
+                eprintln!(
+                    "[ERROR] {line_no} 行目: Linux 版は AivisSpeech に対応していません(話者: {speaker})"
+                );
+            }
+            eprintln!("[ERROR] 出力していません");
+            return Ok(Outcome::Failed);
+        }
+    }
+
     // 3. 出力フォルダ・Process.log・work/
     let stem = args
         .script
@@ -172,6 +188,71 @@ fn build(args: &BuildArgs) -> anyhow::Result<Outcome> {
     Ok(run_after_commit(
         args, &config, &job, &out_dir, &voice_dir, &mut log,
     ))
+}
+
+/// AivisSpeech の話者を使う台詞のうち、`needs` が true の台詞の、役ごとの最初の(行番号, 話者名)。台本の順。
+/// Linux 版は AivisSpeech に対応していないので、`build` が出力の前に止めるために使う。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn aivis_uses(scenes: &[Scene], needs: impl Fn(&LineId) -> bool) -> Vec<(usize, String)> {
+    let mut seen = HashSet::new();
+    let mut uses = Vec::new();
+    for f in flatten(scenes) {
+        if let ScriptItem::Speech {
+            id: Some(id),
+            line_no,
+            cast_name,
+            synth: Some(spec),
+            ..
+        } = f.item
+        {
+            if spec.engine == "aivis" && needs(id) && seen.insert(cast_name.clone()) {
+                uses.push((*line_no, spec.speaker_name.clone()));
+            }
+        }
+    }
+    uses
+}
+
+/// これから合成する台詞のうち、AivisSpeech の話者を使うもの(`aivis_uses`)。
+/// 合成の計画は `synthesize_lines` と同じ条件で立てる。計画を立てられないときは空を返し、
+/// 本処理のエラーに任せる。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn aivis_synth_needs(
+    scenes: &[Scene],
+    config: &Config,
+    voice_dir: &Path,
+    default_voice_dir: bool,
+) -> Vec<(usize, String)> {
+    let flat = flatten(scenes);
+    let items: Vec<(LineId, &ScriptItem)> = flat
+        .iter()
+        .filter_map(|f| match f.item {
+            ScriptItem::Speech { id: Some(id), .. } => Some((*id, f.item)),
+            _ => None,
+        })
+        .collect();
+    let exists = voice_dir.exists();
+    if (exists && !voice_dir.is_dir()) || (!exists && !default_voice_dir) {
+        return Vec::new();
+    }
+    // 記録が壊れているときは、本処理と同じく空から作り直す(すべて再合成になる)
+    let record = synth::SynthRecord::load(voice_dir).unwrap_or_default();
+    let Ok(plan) = synth::plan(
+        &items,
+        voice_dir,
+        &record,
+        &utc_stamp(),
+        config.voice.allow_flac,
+    ) else {
+        return Vec::new();
+    };
+    let needed: HashSet<LineId> = plan
+        .jobs
+        .iter()
+        .filter(|j| j.engine == "aivis")
+        .map(|j| j.id)
+        .collect();
+    aivis_uses(scenes, |id| needed.contains(id))
 }
 
 /// コミットポイントの直前に、古い完成動画を output.stale.mp4 に改名する(映像工程設計書 §2.2)。
@@ -1124,5 +1205,89 @@ A:ずんだもん:ノーマル,voicevox
         assert!(out.join("Process.log").exists());
         assert!(out.join("voices").join("a.wav").exists());
         assert!(out.join("work").exists());
+    }
+}
+
+#[cfg(test)]
+mod aivis_tests {
+    use super::*;
+
+    fn scenes(script: &str) -> Vec<Scene> {
+        let mut parser = ScriptParser::new();
+        parser.parse_str(script).unwrap()
+    }
+
+    #[test]
+    fn aivis_uses_lists_first_line_of_each_aivis_cast_only() {
+        let s = scenes(
+            "@scene 居間\n@cast\nA:四国めたん:ノーマル,aivis\n\nB:春日部つくし:ノーマル,voicevox\n\nC:まお:ノーマル,aivis\n\n@script\n#paragraph[S01]\n[S01-L001] B:一\n[S01-L002] A:二\n[S01-L003] A:三\n[S01-L004] C:四\n",
+        );
+        assert_eq!(
+            aivis_uses(&s, |_| true),
+            vec![(12, "四国めたん".to_string()), (14, "まお".to_string())]
+        );
+    }
+
+    #[test]
+    fn aivis_uses_is_empty_without_aivis() {
+        let s = scenes(
+            "@scene 居間\n@cast\nA:四国めたん:ノーマル,voicevox\n\nB:田中\n\n@script\n#paragraph[S01]\n[S01-L001] A:一\n[S01-L002] B:二\n",
+        );
+        assert!(aivis_uses(&s, |_| true).is_empty());
+    }
+
+    const AIVIS_SCRIPT: &str = "@scene 居間\n@cast\nA:四国めたん:ノーマル,aivis\n\nB:春日部つくし:ノーマル,voicevox\n\n@script\n#paragraph[S01]\n[S01-L001] B:一\n[S01-L002] A:二\n";
+
+    #[test]
+    fn aivis_synth_needs_stops_only_when_aivis_must_be_synthesized() {
+        let s = scenes(AIVIS_SCRIPT);
+        let cfg = Config::builtin();
+        let dir = tempfile::tempdir().unwrap();
+        let voices = dir.path().join("voices");
+        std::fs::create_dir(&voices).unwrap();
+
+        // 音声が無ければ合成が要るので、aivis の話者が挙がる
+        assert_eq!(
+            aivis_synth_needs(&s, &cfg, &voices, true),
+            vec![(10, "四国めたん".to_string())]
+        );
+
+        // 合成記録と一致する音声が揃っていれば、エンジンを呼ばないので何も挙がらない
+        let wav = voices.join("S01_L002.wav");
+        std::fs::write(&wav, b"voice").unwrap();
+        let flat = flatten(&s);
+        let spec = flat
+            .iter()
+            .find_map(|f| match f.item {
+                ScriptItem::Speech {
+                    id: Some(id),
+                    synth: Some(spec),
+                    ..
+                } if spec.engine == "aivis" => Some((*id, spec.clone())),
+                _ => None,
+            })
+            .unwrap();
+        let mut record = synth::SynthRecord::default();
+        record.set(
+            spec.0,
+            synth::Entry {
+                engine: "aivis".to_string(),
+                text: "二".to_string(),
+                params_hash: synth::params_hash(&spec.1),
+                file_sha256: sha256_hex(b"voice"),
+            },
+        );
+        record.save(&voices).unwrap();
+        assert!(aivis_synth_needs(&s, &cfg, &voices, true).is_empty());
+    }
+
+    #[test]
+    fn aivis_synth_needs_ignores_voice_dir_that_cannot_be_synthesized_into() {
+        let s = scenes(AIVIS_SCRIPT);
+        let dir = tempfile::tempdir().unwrap();
+        // --voice-dir の指定先が無いときは、本処理も合成しない
+        assert!(
+            aivis_synth_needs(&s, &Config::builtin(), &dir.path().join("none"), false).is_empty()
+        );
     }
 }

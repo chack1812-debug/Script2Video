@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// VOICEVOX 標準エンジンの UUID。エンジンのバージョンに依らず固定。
+#[cfg(windows)]
 const VOICEVOX_ENGINE_DIR: &str = "VOICEVOX_Engine+074fc39e-678b-4c13-8916-ffca8d505d1d";
 
 /// 自動探索に対応するエンジン。
@@ -31,6 +32,7 @@ impl KnownEngine {
 }
 
 /// 探索候補のパスを優先順に返す。`env` は環境変数の読み出し（テストで差し替えるため注入する）。
+#[cfg(windows)]
 pub fn candidate_paths(engine: KnownEngine, env: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
     // (環境変数, その下の相対パス)
     let locations: &[(&str, &[&str])] = match engine {
@@ -67,6 +69,26 @@ pub fn candidate_paths(engine: KnownEngine, env: impl Fn(&str) -> Option<PathBuf
         .collect()
 }
 
+/// 探索候補のパスを優先順に返す(Unix 版)。
+///
+/// Linux の VOICEVOX ENGINE は実行ファイル名が `run`(拡張子なし)。AivisSpeech は Linux 非対応なので候補なし。
+/// PATH 上の `run` は名前が一般的すぎるので候補にしない。
+#[cfg(unix)]
+pub fn candidate_paths(engine: KnownEngine, env: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    match engine {
+        KnownEngine::Voicevox => {
+            let mut paths = Vec::new();
+            if let Some(home) = env("HOME") {
+                paths.push(home.join(".local/share/voicevox-engine/run"));
+            }
+            paths.push(PathBuf::from("/opt/voicevox_engine/run"));
+            paths.push(PathBuf::from("/opt/voicevox-engine/run"));
+            paths
+        }
+        KnownEngine::Aivis => Vec::new(),
+    }
+}
+
 /// 実環境（環境変数・ファイルシステム）で [`resolve_exe_path`] を行う。
 pub fn resolve_installed_exe_path(name: &str, configured: Option<&str>) -> Option<String> {
     let Some(engine) = KnownEngine::from_name(name) else {
@@ -77,12 +99,36 @@ pub fn resolve_installed_exe_path(name: &str, configured: Option<&str>) -> Optio
         name,
         configured,
         &candidates,
-        Path::is_file,
+        is_usable_file,
         command_in_path,
     )
 }
 
+/// 実行ファイルの候補として使えるか。Windows は実在するファイル、Unix は実行権限のあるファイル。
+#[cfg(windows)]
+fn is_usable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(unix)]
+fn is_usable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// PATH 上のコマンド名（例: "run"）が実在するか(Unix 版)。実行権限のあるファイルだけを数える。
+#[cfg(unix)]
+fn command_in_path(command: &str) -> bool {
+    let Some(dirs) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&dirs).any(|dir| is_usable_file(&dir.join(command)))
+}
+
 /// PATH 上のコマンド名（例: "run"）が実在するか。拡張子なしの指定は PATHEXT で補って探す。
+#[cfg(windows)]
 fn command_in_path(command: &str) -> bool {
     let Some(dirs) = std::env::var_os("PATH") else {
         return false;
@@ -150,6 +196,7 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
 
+    #[cfg(windows)]
     const VOICEVOX_UUID_DIR: &str = "VOICEVOX_Engine+074fc39e-678b-4c13-8916-ffca8d505d1d";
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
@@ -160,6 +207,7 @@ mod tests {
         move |k| map.get(k).cloned()
     }
 
+    #[cfg(windows)]
     fn full_env() -> impl Fn(&str) -> Option<PathBuf> {
         env_of(&[
             ("APPDATA", r"C:\Users\u\AppData\Roaming"),
@@ -188,6 +236,7 @@ mod tests {
         assert_eq!(KnownEngine::from_name("xtts"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn voicevox_candidates_prefer_vvpp_engine_dir_then_legacy_vv_engine() {
         let c = candidate_paths(KnownEngine::Voicevox, full_env());
@@ -217,6 +266,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn aivis_candidates_cover_machine_and_per_user_install() {
         let c = candidate_paths(KnownEngine::Aivis, full_env());
@@ -236,6 +286,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn candidates_skip_locations_whose_env_var_is_missing() {
         let c = candidate_paths(
@@ -326,6 +377,7 @@ mod tests {
         assert_eq!(got.as_deref(), Some("run"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn command_in_path_finds_system_command_with_pathext() {
         assert!(command_in_path("cmd"), "cmd.exe は PATH 上にあるはず");
@@ -343,5 +395,68 @@ mod tests {
             commands(&[]),
         );
         assert_eq!(got.as_deref(), found.to_str());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_voicevox_candidates_in_priority_order() {
+        let c = candidate_paths(KnownEngine::Voicevox, env_of(&[("HOME", "/home/u")]));
+        assert_eq!(
+            c,
+            vec![
+                PathBuf::from("/home/u/.local/share/voicevox-engine/run"),
+                PathBuf::from("/opt/voicevox_engine/run"),
+                PathBuf::from("/opt/voicevox-engine/run"),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_voicevox_candidates_without_home_keep_system_locations() {
+        let c = candidate_paths(KnownEngine::Voicevox, env_of(&[]));
+        assert_eq!(
+            c,
+            vec![
+                PathBuf::from("/opt/voicevox_engine/run"),
+                PathBuf::from("/opt/voicevox-engine/run"),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_aivis_has_no_candidates() {
+        assert!(candidate_paths(KnownEngine::Aivis, env_of(&[("HOME", "/home/u")])).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_candidate_must_be_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("run");
+        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "x").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+
+        assert!(is_usable_file(&exe));
+        assert!(
+            !is_usable_file(&plain),
+            "実行権限がないファイルは候補にしない"
+        );
+        assert!(!is_usable_file(&sub), "ディレクトリは候補にしない");
+        assert!(!is_usable_file(&dir.path().join("absent")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_in_path_finds_system_command() {
+        assert!(command_in_path("sh"), "sh は PATH 上にあるはず");
+        assert!(!command_in_path("s2v-no-such-command-zz"));
     }
 }

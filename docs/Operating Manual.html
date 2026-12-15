@@ -343,6 +343,7 @@ script2video build 第1話.txt --voice-dir 収録/     # 収録を別の場所�
 <li>エンジンが使えない・合成に失敗した台詞は不足として仮の無音で配置し、終了コード 1 になります。</li>
 <li><code>--voice-dir</code> を指定したときは、そのフォルダが無いと合成しません(省略時の <code>voices/</code> は自動で作ります)。範囲ファイル(テイク)との組み合わせは未対応です。</li>
 <li>VOICEVOX / AivisSpeech の実行ファイルは、<code>exe_path</code> を省略すると、インストール先から自動で探します(VOICEVOX 0.26 以降の <code>%APPDATA%\voicevox\vvpp-engines\…</code> と、0.25 以前の <code>Program Files\VOICEVOX\vv-engine</code> など)。未起動のエンジンは <code>build</code> が起動し、終わると停止します。</li>
+<li>Linux(Ubuntu)では、VOICEVOX ENGINE の <code>run</code> を <code>~/.local/share/voicevox-engine/</code>・<code>/opt/voicevox_engine/</code>・<code>/opt/voicevox-engine/</code> から探します(実行権限が必要)。XTTS は自動では探さないので <code>exe_path</code> と <code>args</code> を指定します(ライセンス上、ボイスクローンの用途でだけ使えます)。AivisSpeech は Linux 版に対応しておらず、<code>aivis</code> の話者がある台本は <code>build</code> が何も出力せず終了コード 2 で止まります。<code>build</code> を強制終了するとエンジンが残ることがあり、残ったエンジンは次の実行がそのまま使います。</li>
 <li>使ったエンジンの接続先と実行ファイル(自動検出したパスを含む)、エンジンの探索・起動・停止の記録は、<code>Process.log</code> に残ります。</li>
 </ul>
 <h3 id="build-level">音量と定位</h3>

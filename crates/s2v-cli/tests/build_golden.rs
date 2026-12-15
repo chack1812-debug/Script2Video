@@ -934,6 +934,10 @@ fn relative_and_case_variant_voice_dirs_are_rejected_before_any_write() {
         ),
     ];
     for (label, rel) in cases {
+        // 大文字小文字の違いは、ファイル名の大文字小文字を区別しない Windows でだけ同じフォルダになる。
+        if cfg!(not(windows)) && (label == "WORK" || label == "Tracks/") {
+            continue;
+        }
         let f = fixture(ONE_LINE);
         // 相対パスはカレントディレクトリ基準。テストではカレントを変えず、絶対パスに直して渡す純粋関数のテストは layout.rs にある。
         // ここでは絶対パスの大文字違いだけを確かめる。
@@ -1334,4 +1338,50 @@ fn symlinked_script_is_refused_before_the_lock_and_any_write() {
     assert!(!f.dir.join(s2v_cli::lock::LOCK_FILE).exists());
     assert_no_final_artifacts(&f.dir);
     assert!(!f.dir.join("Process.log").exists());
+}
+
+/// Linux 版は AivisSpeech に対応していない。合成を始める前に、終了コード 2 で止める。
+#[cfg(target_os = "linux")]
+#[test]
+fn build_rejects_aivis_speaker_on_linux_before_writing_anything() {
+    let f = fixture(
+        "@scene 居間\n@cast\nA:四国めたん:ノーマル,aivis\n\nB:春日部つくし:ノーマル,voicevox\n\n@script\n#paragraph[S01]\n[S01-L001] B:一\n[S01-L002] A:二\n",
+    );
+    fs::write(f.dir.join("full_dialogue.wav"), b"old").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_script2video"))
+        .arg("build")
+        .arg(&f.script)
+        .arg("--voice-dir")
+        .arg(&f.voices)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("Linux 版は AivisSpeech に対応していません(話者: 四国めたん)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("出力していません"), "{stderr}");
+    assert_eq!(fs::read(f.dir.join("full_dialogue.wav")).unwrap(), b"old");
+    assert!(
+        !f.dir.join("Process.log").exists(),
+        "Process.log を作らないこと"
+    );
+    assert!(!f.dir.join("work").exists(), "work/ を作らないこと");
+}
+
+/// aivis を使わない台本には、このエラーが出ない。
+#[cfg(target_os = "linux")]
+#[test]
+fn build_does_not_mention_aivis_for_voicevox_only_script() {
+    let f = fixture(ONE_LINE);
+    write_voice(&f.voices.join("S01_L001.wav"));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_script2video"))
+        .arg("build")
+        .arg(&f.script)
+        .arg("--voice-dir")
+        .arg(&f.voices)
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("AivisSpeech"));
 }

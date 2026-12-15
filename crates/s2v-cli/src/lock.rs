@@ -18,7 +18,7 @@ impl ScriptLock {
             .write(true)
             .open(&path)
             .map_err(|e| anyhow::anyhow!("ロックファイルを開けません: {}: {e}", path.display()))?;
-        match file.try_lock() {
+        match try_lock_with_grace(&file) {
             Ok(()) => Ok(ScriptLock { _file: file }),
             Err(TryLockError::WouldBlock) => anyhow::bail!(
                 "別の script2video が実行中です(同じ台本フォルダで同時に実行できません): {}",
@@ -29,6 +29,27 @@ impl ScriptLock {
             }
         }
     }
+}
+
+/// Unix では、`flock` のロックは `fork` した子プロセスにも引き継がれる。
+/// 同じプロセスの別スレッドが子プロセス(ffmpeg など)を起動している最中は、`exec` するまでの
+/// ごく短い間、閉じたはずのロックが残る。実行中の別の script2video と見分けるため、短く待って取り直す。
+#[cfg(unix)]
+fn try_lock_with_grace(file: &File) -> Result<(), TryLockError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn try_lock_with_grace(file: &File) -> Result<(), TryLockError> {
+    file.try_lock()
 }
 
 #[cfg(test)]
@@ -51,5 +72,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(LOCK_FILE), "").unwrap();
         assert!(ScriptLock::acquire(d.path()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_released_within_grace_period_is_acquired() {
+        let d = tempfile::tempdir().unwrap();
+        let held = ScriptLock::acquire(d.path()).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        assert!(
+            ScriptLock::acquire(d.path()).is_ok(),
+            "短い間だけ残っているロックは、待って取り直せること"
+        );
+        releaser.join().unwrap();
     }
 }

@@ -207,8 +207,12 @@ mod tests {
             .unwrap();
         assert_eq!(attr(seq, "duration"), "0/30000s");
 
-        let tracks: Vec<(&str, PathBuf)> =
-            vec![("音 & <声>", PathBuf::from(r"C:\第1話 & <x>\音 声.wav"))];
+        let path = if cfg!(windows) {
+            r"C:\第1話 & <x>\音 声.wav"
+        } else {
+            "/tmp/第1話 & <x>/音 声.wav"
+        };
+        let tracks: Vec<(&str, PathBuf)> = vec![("音 & <声>", PathBuf::from(path))];
         let xml = render_fcpxml("題 & <名>", 1, &tracks, false);
         let doc = parse_xml(&xml).expect("整形式の XML");
         let project = doc

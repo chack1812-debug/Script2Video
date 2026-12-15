@@ -1,4 +1,7 @@
 use std::future::Future;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -6,7 +9,9 @@ use std::time::Duration;
 
 use tracing::{info, warn};
 
-use crate::job::{resume_suspended_process, EngineJob};
+#[cfg(windows)]
+use crate::job::resume_suspended_process;
+use crate::job::EngineJob;
 use crate::lock;
 
 /// 起動待機のポーリング間隔。Python 版の `await sleep(1)` に合わせて 1 秒固定。
@@ -57,8 +62,12 @@ where
         warn!("[{name}] 起動ロックを取得できませんでした。排他せずに続行します。");
     }
 
-    let job = EngineJob::open_or_create(&format!("Local\\Script2Voice_Engine_{key}"))
-        .map_err(|e| anyhow::anyhow!("{name}: Job Object の作成に失敗しました: {e}"))?;
+    let job =
+        EngineJob::open_or_create(&format!("Local\\Script2Voice_Engine_{key}")).map_err(|e| {
+            anyhow::anyhow!(
+                "{name}: エンジンの共有管理(Job Object / ロックファイル)の準備に失敗しました: {e}"
+            )
+        })?;
 
     if is_alive().await {
         info!("[{name}] 既に起動しています。");
@@ -107,6 +116,7 @@ where
 /// spawn から割当までの間に孫が生まれて Job の外に出てしまい、`KILL_ON_JOB_CLOSE` が効かない。
 ///
 /// `before_assign` は spawn 直後・割当直前に呼ばれる（テストで割当を遅らせ、競合を再現するため）。
+#[cfg(windows)]
 fn spawn_into_job(
     name: &str,
     path: &str,
@@ -152,6 +162,45 @@ fn spawn_into_job(
     Ok((child, assigned))
 }
 
+/// エンジンを新しいプロセスグループで起動して `job` に記録する。戻り値の `bool` は記録に成功したかどうか。
+///
+/// `run` のようにエンジン本体を孫プロセスとして起動するランチャーでも、孫は同じプロセスグループに入る。
+/// 最後の利用者が抜けるときに、グループごと終了させる。
+#[cfg(unix)]
+fn spawn_into_job(
+    name: &str,
+    path: &str,
+    args: &[String],
+    job: &EngineJob,
+    before_assign: impl FnOnce(),
+) -> anyhow::Result<(Child, bool)> {
+    let child = Command::new(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!("{name}: 実行ファイルが見つかりません: {path}")
+            } else {
+                anyhow::anyhow!("{name}: プロセスの起動に失敗しました: {e}")
+            }
+        })?;
+
+    before_assign();
+
+    let assigned = match job.assign(&child) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("[{name}] 起動したプロセスのグループを記録できませんでした(終了対象外になる可能性があります): {e}");
+            false
+        }
+    };
+    Ok((child, assigned))
+}
+
 /// エンジンへの参照（名前付き Job のハンドル）を解放する。
 ///
 /// 明示的にエンジンを終了させることはしない。自分が最後の保持者であれば、ハンドルが閉じた
@@ -163,9 +212,14 @@ pub(crate) fn terminate_process(name: &str, process: &Mutex<Option<EngineProcess
         info!("[{name}] エンジンへの参照を解放します（最後の利用者ならエンジンも終了します）。");
         if !entry.assigned {
             // Job 外の子は KILL_ON_JOB_CLOSE で終了しないので、自分で終了させる。
-            // （その子が既に起動した孫プロセスまでは終了させられない）
+            // （Windows では、その子が既に起動した孫プロセスまでは終了させられない）
             if let Some(child) = entry.child.as_mut() {
                 warn!("[{name}] Job Object 未割当のため、起動したプロセスを直接終了します。");
+                // Unix では自分で作ったプロセスグループごと終了させ、起動済みの孫も残さない
+                #[cfg(unix)]
+                unsafe {
+                    libc::killpg(child.id() as i32, libc::SIGKILL);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -194,12 +248,11 @@ fn sanitize_for_resource_name(s: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(test, windows))]
+mod windows_tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
-
     /// Job 名・ロックキーはテストごとに一意にする（テストは同一プロセス内で並列実行されるため）。
     fn unique_key(tag: &str) -> String {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -667,6 +720,11 @@ mod tests {
             "ロック待ちを経てからフォールスルーすること"
         );
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn engine_resource_key_uses_port_from_url() {
@@ -699,5 +757,224 @@ mod tests {
         let key = engine_resource_key("voicevox", "http://localhost");
         assert_eq!(key, "voicevox_http___localhost");
         assert!(key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn unique_key(tag: &str) -> String {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        format!(
+            "test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        )
+    }
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// 起動を示す印を作り、孫プロセスを起動して、自分も待ち続けるランチャー。
+    /// 孫は `grandchild_log.txt` に1行ずつ追記し続ける。
+    fn write_launcher(dir: &Path) -> PathBuf {
+        let d = dir.display();
+        write_script(
+            dir,
+            "launcher.sh",
+            &format!(
+                "echo ready > '{d}/launcher_marker.txt'\n\
+                 (while true; do echo alive >> '{d}/grandchild_log.txt'; sleep 0.2; done) &\n\
+                 while true; do sleep 0.2; done"
+            ),
+        )
+    }
+
+    fn marker_alive(marker: PathBuf) -> impl Fn() -> std::future::Ready<bool> {
+        move || std::future::ready(marker.exists())
+    }
+
+    fn log_lines(log: &Path) -> usize {
+        std::fs::read_to_string(log)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    }
+
+    async fn log_is_growing(log: &Path) -> bool {
+        let before = log_lines(log);
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        log_lines(log) > before
+    }
+
+    #[tokio::test]
+    async fn releasing_last_reference_kills_grandchild_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = write_launcher(dir.path());
+        let log = dir.path().join("grandchild_log.txt");
+        let process: Mutex<Option<EngineProcess>> = Mutex::new(None);
+
+        ensure_running(
+            "test",
+            &unique_key("grandchild"),
+            launcher.to_str(),
+            &[],
+            Duration::from_secs(30),
+            &process,
+            marker_alive(dir.path().join("launcher_marker.txt")),
+        )
+        .await
+        .unwrap();
+        assert!(log_is_growing(&log).await, "孫プロセスが動いていること");
+
+        terminate_process("test", &process);
+        assert!(process.lock().unwrap().is_none());
+        assert!(
+            !log_is_growing(&log).await,
+            "最後の参照を解放したら孫プロセスも止まること"
+        );
+    }
+
+    #[tokio::test]
+    async fn second_user_keeps_engine_alive_after_first_user_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = write_launcher(dir.path());
+        let log = dir.path().join("grandchild_log.txt");
+        let marker = dir.path().join("launcher_marker.txt");
+        let key = unique_key("shared");
+        let first: Mutex<Option<EngineProcess>> = Mutex::new(None);
+        let second: Mutex<Option<EngineProcess>> = Mutex::new(None);
+
+        ensure_running(
+            "test",
+            &key,
+            launcher.to_str(),
+            &[],
+            Duration::from_secs(30),
+            &first,
+            marker_alive(marker.clone()),
+        )
+        .await
+        .unwrap();
+        // 2人目は起動済みのエンジンを見つけて使う(exe_path なし)。
+        ensure_running(
+            "test",
+            &key,
+            None,
+            &[],
+            Duration::from_secs(30),
+            &second,
+            marker_alive(marker),
+        )
+        .await
+        .unwrap();
+
+        terminate_process("test", &first);
+        assert!(
+            log_is_growing(&log).await,
+            "他の利用者がいる間は、起動した側が抜けてもエンジンが生きていること"
+        );
+        terminate_process("test", &second);
+        assert!(
+            !log_is_growing(&log).await,
+            "最後の利用者が抜けたらエンジンが止まること"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_running_errors_when_exe_path_does_not_exist() {
+        let process: Mutex<Option<EngineProcess>> = Mutex::new(None);
+        let err = ensure_running(
+            "test",
+            &unique_key("missing"),
+            Some("/nonexistent/s2v-engine"),
+            &[],
+            Duration::from_secs(1),
+            &process,
+            || async { false },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("実行ファイルが見つかりません"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_lock_is_released_after_ensure_running_returns() {
+        let key = unique_key("lockrelease");
+        let process: Mutex<Option<EngineProcess>> = Mutex::new(None);
+        ensure_running(
+            "test",
+            &key,
+            None,
+            &[],
+            Duration::from_secs(1),
+            &process,
+            || async { true },
+        )
+        .await
+        .unwrap();
+        assert!(
+            lock::try_acquire(&key).unwrap().is_some(),
+            "返った後はロックが取れること"
+        );
+        terminate_process("test", &process);
+    }
+
+    #[tokio::test]
+    async fn concurrent_ensure_running_spawns_engine_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display();
+        let engine = write_script(
+            dir.path(),
+            "counting_engine.sh",
+            &format!("echo x >> '{d}/spawn_count.txt'\necho ready > '{d}/ready.txt'\nwhile true; do sleep 0.2; done"),
+        );
+        let ready = dir.path().join("ready.txt");
+        let key = unique_key("once");
+        let (pa, pb): (Mutex<Option<EngineProcess>>, Mutex<Option<EngineProcess>>) =
+            (Mutex::new(None), Mutex::new(None));
+
+        let (a, b) = tokio::join!(
+            ensure_running(
+                "a",
+                &key,
+                engine.to_str(),
+                &[],
+                Duration::from_secs(30),
+                &pa,
+                marker_alive(ready.clone())
+            ),
+            ensure_running(
+                "b",
+                &key,
+                engine.to_str(),
+                &[],
+                Duration::from_secs(30),
+                &pb,
+                marker_alive(ready.clone())
+            ),
+        );
+        a.unwrap();
+        b.unwrap();
+
+        let spawned = std::fs::read_to_string(dir.path().join("spawn_count.txt")).unwrap();
+        assert_eq!(
+            spawned.lines().count(),
+            1,
+            "エンジンの起動は1回だけであること"
+        );
+        terminate_process("a", &pa);
+        terminate_process("b", &pb);
     }
 }
