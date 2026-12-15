@@ -52,7 +52,7 @@ script2video --help
 
 ### Linux(Ubuntu)で使う
 
-Ubuntu(WSL2 を含む)でも、上の「ソースからビルドする」で入れて使える。配布パッケージは Windows 版だけ。
+Ubuntu(WSL2 を含む)でも、上の「ソースからビルドする」で入れて使える。配布パッケージは Windows 版(zip)のほかに、Ubuntu 26.04 x86_64 専用の Linux 版(`Script2Video_v<版>_linux-x86_64.tar.gz`)がある。展開して `./install.sh` を実行すると、依存パッケージ(`ffmpeg`・`libssl3t64`・`fonts-noto-cjk` など)と本体を入れる(手順は同梱の `INSTALL-linux.md`)。作成は `scripts/package-linux.sh`。
 
 - 必要なもの: Rust、ffmpeg・ffprobe(`sudo apt install ffmpeg`)、ビルド時に `pkg-config` と `libssl-dev`(`sudo apt install pkg-config libssl-dev`)。
 - VOICEVOX: [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine/releases) の Linux 版(`run` という実行ファイル)を `~/.local/share/voicevox-engine/`、`/opt/voicevox_engine/`、`/opt/voicevox-engine/` のどれかに置くと、`exe_path` を省略しても自動で探して使う。ほかの場所に置いたときは `exe_path` に `run` のパスを書く。実行権限が要る。
